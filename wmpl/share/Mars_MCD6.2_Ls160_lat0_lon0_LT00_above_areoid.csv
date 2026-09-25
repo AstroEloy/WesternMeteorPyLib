@@ -1,5 +1,5 @@
 # Mars Climate Database web interface (MCD_v6.2), (c) LMD/OU/IAA/ESA/CNES
-# Scenario: climatology ave solar; Ls 160.3 deg; diurnal mean over all local times
+# Scenario: climatology ave solar; Ls 160.3 deg; local time 0.0 h (true solar time at the point; the MCD web point values labelled "diurnal mean" are at local time 0 h)
 # Location: 0.000 N, 0.000 E; heights: m above the areoid (MOLA zero datum)
 # Retrieved: 2026-09-25T09:54:12.026973+00:00
 alt_m,rho_kg_m3,T_K,p_Pa
