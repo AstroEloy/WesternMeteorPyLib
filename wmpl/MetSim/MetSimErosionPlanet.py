@@ -10,6 +10,14 @@ options set, this module produces results identical to MetSimErosion. Difference
       at which the main fragment reaches that dynamic pressure. If it is never reached, the entry is never
       performed (it is NOT forced at the dynamic pressure maximum). The height at which an entry fired is
       stored in frag_entry.fragmentation_height.
+    - More generally, an entry can be triggered by another quantity of the main fragment, with the attributes
+      'trigger_quantity' and 'trigger_value': 'dyn_pressure' (Pa, as above), 'energy_per_area' (J/m^2) or
+      'energy_per_mass' (J/kg), the aerodynamic energy received since the start (0.5*Lambda*rho_atm*v^3 per
+      unit cross-section and time, Lambda = 1, times A/m = shape_factor*rho^(-2/3)*m^(-1/3) per unit mass,
+      as in energyReceivedBeforeErosion but along the actual flight), or 'density' (kg/m^3, the atmosphere
+      density at the main fragment). The entry fires when the quantity first reaches the value. The values
+      of all these quantities at the moment an entry fires are stored in the entry (dyn_pressure,
+      energy_per_area, energy_per_mass, density), so a run can be re-triggered with any of them.
     - The surface gravity is taken from const.G0 (default: the Earth value) instead of the module-level
       constant, so the (small) gravity drop uses the gravity of the simulated body.
     - The atmosphere can be given as a table (const.atm_table_ht, const.atm_table_log10_rho) interpolated
@@ -322,6 +330,11 @@ class Constants(object):
         self.deposition_bin = None
         self.deposition_mass = {}
         self.deposition_energy = {}
+
+        # Aerodynamic energy received by the main fragment since the start, per unit cross-section (J/m^2) and per
+        #   unit mass (J/kg), for the energy triggers of the fragmentation entries
+        self.main_energy_per_area = 0.0
+        self.main_energy_per_mass = 0.0
 
         ### ###
 
@@ -1189,6 +1202,14 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None):
             main_vel = frag.v
             main_dyn_press = dyn_press
 
+            # Aerodynamic energy received by the main fragment in this step (Lambda = 1), per unit cross-section
+            #   and per unit mass, with the density and speed at the start of the step
+            energy_per_area_step = 0.5*rho_atm*vel_before**3*const.dt
+            const.main_energy_per_area += energy_per_area_step
+            if mass_before > 0:
+                const.main_energy_per_mass += energy_per_area_step*const.shape_factor*frag.rho**(-2/3.0) \
+                    *mass_before**(-1/3.0)
+
         # Keep track of the brightest fragment (checked before the kill-check below so a fragment's own
         #   death tick - where m/v/h/lum first cross a kill threshold - still counts as a valid candidate,
         #   instead of silently vanishing from brightest_* for the tick it actually died on)
@@ -1406,8 +1427,18 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None):
                     # If the entry has a dynamic pressure trigger, run it once the dynamic pressure of the main
                     #   fragment reaches it. The height is ignored, and if the dynamic pressure is never
                     #   reached the fragmentation is never performed
+                    trigger_quantity = getattr(frag_entry, 'trigger_quantity', None)
                     trigger_dyn_pressure = getattr(frag_entry, 'trigger_dyn_pressure', None)
-                    if trigger_dyn_pressure is not None:
+                    if trigger_quantity is not None:
+                        trigger_values = {
+                            'dyn_pressure': dyn_press,
+                            'energy_per_area': const.main_energy_per_area,
+                            'energy_per_mass': const.main_energy_per_mass,
+                            'density': rho_atm,
+                            }
+                        fragmentation_triggered = trigger_values[trigger_quantity] >= frag_entry.trigger_value
+
+                    elif trigger_dyn_pressure is not None:
                         fragmentation_triggered = dyn_press >= trigger_dyn_pressure
 
                     # Otherwise, check if the height of the main fragment is right to perform the operation.
@@ -1547,6 +1578,9 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None):
                         # Set physical conditions at the moment of fragmentation
                         frag_entry.time = const.total_time
                         frag_entry.dyn_pressure = dyn_press
+                        frag_entry.energy_per_area = const.main_energy_per_area
+                        frag_entry.energy_per_mass = const.main_energy_per_mass
+                        frag_entry.density = rho_atm
                         frag_entry.velocity = frag.v
                         frag_entry.parent_mass = parent_initial_mass
                         frag_entry.fragmentation_height = frag.h
@@ -1697,7 +1731,14 @@ def runSimulation(const, compute_wake=False):
             frag_entry.mass = None
             frag_entry.final_mass = None
             frag_entry.fragmentation_height = None
+            frag_entry.energy_per_area = None
+            frag_entry.energy_per_mass = None
+            frag_entry.density = None
 
+
+    # Reset the energy received by the main fragment
+    const.main_energy_per_area = 0.0
+    const.main_energy_per_mass = 0.0
 
     # Reset the list of fragments terminated with mass left and the recorded height crossings
     const.terminated_fragments = []

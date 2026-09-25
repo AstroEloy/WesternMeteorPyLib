@@ -609,8 +609,12 @@ def runSim(const):
     return results
 
 
+# Quantities of the main fragment that can trigger the fragmentation entries (see MetSimErosionPlanet)
+TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area', 'density')
+
+
 def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_init, zenith_angle,
-    atm_table=None, h_kill=0.0, record_heights=None):
+    atm_table=None, h_kill=0.0, record_heights=None, trigger='dyn_pressure'):
     """ Constants of the planet simulation: the Earth fit with the planet's atmosphere, geometry and entry
     conditions, and every fragmentation entry triggered by the dynamic pressure it had in the Earth run.
 
@@ -632,6 +636,9 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
             (log-linear interpolation). None to use the polynomial.
         h_kill: [float] Bottom of the simulation (m): the ground, or the lowest ground elevation considered.
         record_heights: [list] Ground elevations (m) at which the arrival state of every fragment is recorded.
+        trigger: [str] Quantity of the main fragment that triggers every entry at its Earth value (see TRIGGERS):
+            the dynamic pressure (default), the aerodynamic energy received per unit mass or per unit area, or the
+            atmosphere density.
 
     Return:
         const: [MetSimErosionPlanet.Constants]
@@ -663,15 +670,23 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     const.main_bottom_ht = h_init
     const.terminated_fragments = []
 
-    # Pin every entry to the dynamic pressure of the main fragment when it was performed on Earth. An entry that
-    #   was not performed on Earth is not performed on the planet either.
+    if trigger not in TRIGGERS:
+        raise ValueError("Unknown trigger '{:s}', use one of {:s}".format(trigger, ', '.join(TRIGGERS)))
+
+    # Pin every entry to the value the trigger quantity of the main fragment had when it was performed on Earth.
+    #   An entry that was not performed on Earth is not performed on the planet either.
     for frag_entry, frag_entry_earth in zip(const.fragmentation_entries,
         results_earth.const.fragmentation_entries):
 
-        if frag_entry_earth.done:
-            frag_entry.trigger_dyn_pressure = frag_entry_earth.dyn_pressure
+        value = getattr(frag_entry_earth, trigger) if frag_entry_earth.done else np.inf
+
+        if trigger == 'dyn_pressure':
+            frag_entry.trigger_dyn_pressure = value
+            frag_entry.trigger_quantity = None
         else:
-            frag_entry.trigger_dyn_pressure = np.inf
+            frag_entry.trigger_dyn_pressure = None
+            frag_entry.trigger_quantity = trigger
+            frag_entry.trigger_value = value
 
         frag_entry.fragments = []
 
@@ -691,6 +706,7 @@ def heightEquivalentConstants(results_planet):
         if frag_entry.done:
             frag_entry.height = frag_entry.fragmentation_height + 0.001
             frag_entry.trigger_dyn_pressure = None
+            frag_entry.trigger_quantity = None
             frag_entry.fragments = []
 
             # The reference engine does not reset this flag at the start of a run
@@ -1355,7 +1371,7 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
         kinematics=kinematics, terrain=terrain)
 
 
-def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True):
+def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True, trigger='dyn_pressure'):
     """ Constants of a planet run of the study.
 
     Arguments:
@@ -1365,6 +1381,7 @@ def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True):
         v_inf: [float] Encounter speed (m/s), the nominal one by default.
         zenith_angle: [float] Zenith angle at the start height (rad), the one from the Earth observation by default.
         atm_table: [bool] Use the tabulated atmosphere (True) or the density polynomial (False).
+        trigger: [str] Trigger quantity of the fragmentation entries (see TRIGGERS).
 
     Return:
         const: [MetSimErosionPlanet.Constants]
@@ -1388,7 +1405,7 @@ def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True):
 
     return buildPlanetConstants(study.const_earth, study.results_earth, study.planet, study.dens_co,
         study.h_init, v_init, zenith_angle, atm_table=(study.ht_tab, study.rho_tab) if atm_table else None,
-        h_kill=h_kill, record_heights=record_heights)
+        h_kill=h_kill, record_heights=record_heights, trigger=trigger)
 
 
 def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv=None, output_dir=None,
