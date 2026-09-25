@@ -278,7 +278,7 @@ def test_terminated_fragments_recorded_and_runs_repeatable():
     records_first = copy.deepcopy(const.terminated_fragments)
 
     assert len(records_first) > 0
-    assert all(rec['reason'] in ('v_kill', 'h_kill', 'lum', 'len_kill') for rec in records_first)
+    assert all(rec['reason'] in ('v_kill', 'h_kill', 'escaped', 'lum', 'len_kill') for rec in records_first)
     assert all(rec['mass'] > const.m_kill for rec in records_first)
     assert all(np.isclose(rec['mass_total'], rec['mass']*rec['n_grains']) for rec in records_first)
 
@@ -297,6 +297,61 @@ def test_terminated_fragments_recorded_and_runs_repeatable():
     assert all(entry.done for entry in const.fragmentation_entries)
 
 
+def test_grazing_fragment_leaving_the_atmosphere_is_stopped():
+    """ A grazing fragment whose straight-line track climbs back above the start height is killed and recorded as
+    'escaped', instead of flying on forever. """
+
+    const = _makeConstants()
+    const.fragmentation_on = False
+    const.fragmentation_entries = []
+
+    # Perigee of the straight line well above the ground: (R + h_init)*sin(z) - R = 70 km
+    const.zenith_angle = math.asin((const.r_earth + 70e3)/(const.r_earth + const.h_init))
+
+    frag_main, _ = _run(const)
+
+    records = [rec for rec in const.terminated_fragments if rec['main']]
+    assert len(records) == 1
+    assert records[0]['reason'] == 'escaped'
+    assert records[0]['height'] > const.h_init
+    assert frag_main.v > const.v_kill
+
+
+def test_deposition_conserves_mass_and_energy():
+    """ The mass and kinetic energy deposited in the atmosphere, plus what the fragments terminated with mass left
+    carry (at h_kill or v_kill), add up to the initial mass and kinetic energy. The eroding fragment entries (EF)
+    are left out: MetSim's discretisation of the eroded mass into grains loses part of it (0.5% of the initial
+    mass with the entries of _makeEntries; 2e-7 for the dust entry), which is then neither deposited nor carried.
+    The recording does not change the run. """
+
+    def _const():
+        const = _makeConstants()
+        const.h_kill = 30000
+        const.fragmentation_entries = [entry for entry in const.fragmentation_entries if entry.frag_type != 'EF']
+        return const
+
+    const = _const()
+    _, results_ref = _run(const)
+
+    const = _const()
+    const.deposition_bin = 1000.0
+    _, results = _run(const)
+    np.testing.assert_array_equal(results, results_ref)
+
+    mass_dep = sum(const.deposition_mass.values())
+    energy_dep = sum(const.deposition_energy.values())
+    mass_term = sum(rec['mass_total'] for rec in const.terminated_fragments)
+    energy_term = sum(0.5*rec['mass_total']*rec['velocity']**2 for rec in const.terminated_fragments)
+
+    assert mass_dep > 0 and mass_term > 0
+    assert abs((mass_dep + mass_term)/const.m_init - 1) < 1e-6
+    assert abs((energy_dep + energy_term)/(0.5*const.m_init*const.v_init**2) - 1) < 1e-6
+
+    # Everything is deposited between the start height and h_kill
+    bins = np.array(list(const.deposition_mass.keys()))*const.deposition_bin
+    assert bins.max() < const.h_init and bins.min() >= const.h_kill - const.deposition_bin
+
+
 if __name__ == "__main__":
 
     test_identical_to_reference_engine()
@@ -308,5 +363,7 @@ if __name__ == "__main__":
     test_local_zenith_angle_follows_the_straight_line()
     test_height_crossings_recorded_without_changing_the_run()
     test_terminated_fragments_recorded_and_runs_repeatable()
+    test_grazing_fragment_leaving_the_atmosphere_is_stopped()
+    test_deposition_conserves_mass_and_energy()
 
     print("All MetSimErosionPlanet tests passed.")

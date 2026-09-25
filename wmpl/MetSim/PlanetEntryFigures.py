@@ -181,6 +181,10 @@ def mainEnd(results):
     rec = next((r for r in results.const.terminated_fragments if r['main']), None)
     frag_main = results.frag_main
 
+    # A grazing entry whose main fragment leaves the atmosphere has no ablation end nor arrival
+    if (rec is not None) and (rec['reason'] == 'escaped'):
+        raise ValueError("The main fragment leaves the atmosphere (grazing entry): reduce the zenith angles")
+
     ended = (rec is not None) and (rec['reason'] == 'v_kill')
 
     return {

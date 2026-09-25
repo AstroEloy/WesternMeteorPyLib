@@ -89,10 +89,16 @@ PLANETS = {
         'a': 1.523679,
         'e': 0.0934,
 
+        # Obliquity (deg) and the solar longitude Ls at perihelion (deg), for the season and local time of an
+        #   encounter
+        'obliquity_deg': 25.19,
+        'ls_perihelion_deg': 251.0,
+
         # Mars Climate Database v6.2 profile (density, temperature, pressure): Ls = 160.3 deg, 0 N 0 E, climatology
-        #   average solar scenario, diurnal mean, heights above the areoid, 100 m steps near the surface (same
-        #   scenario as the v6.1 profile of Vovk et al. 2026)
-        'atm_csv': os.path.join(SHARE_DIR, 'Mars_MCD6.2_Ls160_lat0_lon0_diurnal_mean_above_areoid.csv'),
+        #   average solar scenario, local time 0 h, heights above the areoid, 100 m steps near the surface (same
+        #   scenario as the v6.1 profile of Vovk et al. 2026, also at local time 0 h: the MCD web point values
+        #   labelled "diurnal mean" are at the requested local time, see wmpl.Utils.MarsClimateDatabaseWeb)
+        'atm_csv': os.path.join(SHARE_DIR, 'Mars_MCD6.2_Ls160_lat0_lon0_LT00_above_areoid.csv'),
 
         # Height reference of the atmosphere table: 'areoid' (converted with datum_elevation) or 'surface' (heights
         #   above the local surface, ground at 0, no terrain band)

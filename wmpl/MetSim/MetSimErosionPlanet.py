@@ -15,13 +15,19 @@ options set, this module produces results identical to MetSimErosion. Difference
     - The atmosphere can be given as a table (const.atm_table_ht, const.atm_table_log10_rho) interpolated
       log-linearly in height, instead of the 6th order density polynomial, which cannot follow a whole planetary
       profile from the ground to the start height accurately. Without the table, dens_co is used as before.
-    - Every fragment terminated with mass still left (by v_kill, h_kill, len_kill or negative luminosity)
+    - Every fragment terminated with mass still left (by v_kill, h_kill, len_kill, leaving the
+      atmosphere or negative luminosity)
       is recorded in const.terminated_fragments, e.g. to get the masses, speeds and (geometric) local zenith
       angles that reach the ground when h_kill is the planet surface. Fragments that ablate away completely
       (m_kill) are not recorded.
+    - A fragment on a grazing path that climbs back above the start height after the perigee of its track has
+      left the atmosphere and is killed (recorded as 'escaped'). The reference engine never stops such a
+      fragment, because its "going up" check does not fire.
     - The state of every fragment crossing any of the heights in const.record_heights (e.g. a range of ground
       elevations) is recorded in const.height_crossings, interpolated to the crossing height, so one run down
       to the lowest elevation gives the arrival state at every elevation. The recording does not change the run.
+    - The mass ablated and the kinetic energy lost by all fragments can be recorded in height bins
+      (const.deposition_bin), e.g. for the energy deposition curve of an airburst.
     - runSimulation() resets the fragmentation entries (done flags and output parameters) at the start of
       every run, so the same Constants object can be run repeatedly.
 
@@ -310,6 +316,12 @@ class Constants(object):
 
         # Recorded crossings (see recordHeightCrossings)
         self.height_crossings = []
+
+        # Height bin (m) of the recorded mass and energy deposition (see recordDeposition), None disables it. The
+        #   deposition is kept in dicts keyed by the bin index floor(height/deposition_bin)
+        self.deposition_bin = None
+        self.deposition_mass = {}
+        self.deposition_energy = {}
 
         ### ###
 
@@ -813,11 +825,19 @@ def localZenithAngle(const, length, ht):
     return zenith
 
 
+def leftAtmosphere(const, frag):
+    """ True if a fragment on a grazing path has passed the perigee of its straight-line track and climbed back
+    above the start height, i.e. it left the atmosphere. Without this check such a fragment is never killed. """
+
+    return (frag.h > const.h_init) and (frag.length > (const.r_earth + const.h_init)*math.cos(const.zenith_angle))
+
+
 def recordTerminatedFragment(const, frag):
     """ Record the state of a fragment that is about to be killed with mass still left.
 
     Fragments that ablated away completely (m <= m_kill) are not recorded. The reason is the first
-    satisfied kill condition, in the order 'v_kill', 'h_kill', 'lum', 'len_kill'. With h_kill set to the
+    satisfied kill condition, in the order 'v_kill', 'h_kill', 'escaped' (left the atmosphere on a grazing
+    path, see leftAtmosphere), 'lum', 'len_kill'. With h_kill set to the
     planet surface, the 'h_kill' records are the fragments that hit the ground (their height is up to one
     time step below h_kill, as the kill check is done after the step).
 
@@ -834,6 +854,8 @@ def recordTerminatedFragment(const, frag):
         reason = 'v_kill'
     elif frag.h < const.h_kill:
         reason = 'h_kill'
+    elif leftAtmosphere(const, frag):
+        reason = 'escaped'
     elif frag.lum < 0:
         reason = 'lum'
     else:
@@ -898,6 +920,36 @@ def recordHeightCrossings(const, frag, ht_before, vel_before, mass_before, lengt
             'zenith_angle_local': localZenithAngle(const, length, ht),
             'rho': frag.rho,
             })
+
+
+def recordDeposition(const, frag, ht_before, vel_before, mass_before, mass_loss_erosion):
+    """ Add the mass ablated and the kinetic energy lost by a fragment in the current time step to the height bin
+    of the middle of the step (const.deposition_mass, const.deposition_energy, per bin index).
+
+    The mass going into eroded grains is not deposited: it keeps its kinetic energy (at the speed after the step),
+    and the grains deposit it themselves. The energy is the kinetic energy lost (drag work, and the kinetic energy
+    of the ablated vapour), including the (small) work of gravity. A fragment that ablates away completely, or is
+    stopped, deposits all of its kinetic energy. With erosion, the part of the eroded mass that MetSim's grain
+    discretisation (generateFragments) leaves out is neither deposited nor carried by the grains (e.g. 0.5% of the
+    initial mass for a few eroding fragment entries).
+
+    Arguments:
+        const: [Constants]
+        frag: [Fragment] Fragment after the step.
+        ht_before, vel_before, mass_before: [float] Height, speed and mass before the step.
+        mass_loss_erosion: [float] Eroded mass in the step (kg, <= 0).
+
+    """
+
+    mass_lost = mass_before - frag.m
+    eroded = min(abs(mass_loss_erosion), mass_lost)
+
+    mass_ablated = (mass_lost - eroded)*frag.n_grains
+    energy = 0.5*(mass_before*vel_before**2 - (frag.m + eroded)*frag.v**2)*frag.n_grains
+
+    k = int(math.floor(0.5*(ht_before + frag.h)/const.deposition_bin))
+    const.deposition_mass[k] = const.deposition_mass.get(k, 0.0) + mass_ablated
+    const.deposition_energy[k] = const.deposition_energy.get(k, 0.0) + energy
 
 
 def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None):
@@ -1076,6 +1128,10 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None):
         if getattr(const, 'record_heights', None):
             recordHeightCrossings(const, frag, ht_before, vel_before, mass_before, length_before)
 
+        # Record the mass and energy deposited in the atmosphere
+        if getattr(const, 'deposition_bin', None):
+            recordDeposition(const, frag, ht_before, vel_before, mass_before, mass_loss_erosion)
+
         # Get the luminous efficiency
         # NOTE: frag.v/frag.m here are already this tick's post-step values, while mass_loss_ablation/
         # deceleration_total above were computed from last tick's pre-step state - a small (~1.6% in
@@ -1147,6 +1203,7 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None):
             (frag.m <= const.m_kill)
             or (frag.v < const.v_kill)
             or (frag.h < const.h_kill)
+            or leftAtmosphere(const, frag)
             or (frag.lum < 0)
             or ((const.len_kill > 0) and (frag.length > const.len_kill))
             ):
@@ -1645,6 +1702,8 @@ def runSimulation(const, compute_wake=False):
     # Reset the list of fragments terminated with mass left and the recorded height crossings
     const.terminated_fragments = []
     const.height_crossings = []
+    const.deposition_mass = {}
+    const.deposition_energy = {}
 
     fragments = []
 
