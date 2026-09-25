@@ -352,6 +352,55 @@ def test_deposition_conserves_mass_and_energy():
     assert bins.max() < const.h_init and bins.min() >= const.h_kill - const.deposition_bin
 
 
+def test_any_trigger_quantity_reproduces_height_trigger():
+    """ Triggering every entry at the value that the dynamic pressure, the received energy per unit area or per
+    unit mass, or the atmosphere density had when it fired in the height-triggered run must give the same run. """
+
+    const_ht = _makeConstants()
+    _, results_ht = _run(const_ht)
+
+    # The recorded quantities increase from one entry to the next, as they should
+    for quantity in ('dyn_pressure', 'energy_per_area', 'energy_per_mass', 'density'):
+        values = [getattr(entry, quantity) for entry in const_ht.fragmentation_entries]
+        assert all(v is not None and v > 0 for v in values)
+        assert all(b >= a for a, b in zip(values, values[1:])), quantity
+
+    for quantity in ('dyn_pressure', 'energy_per_area', 'energy_per_mass', 'density'):
+
+        const_q = _makeConstants()
+        for entry, entry_ht in zip(const_q.fragmentation_entries, const_ht.fragmentation_entries):
+            entry.trigger_quantity = quantity
+            entry.trigger_value = getattr(entry_ht, quantity)
+            entry.height = 1e7
+
+        _, results_q = _run(const_q)
+        np.testing.assert_array_equal(results_q, results_ht)
+
+        for entry, entry_ht in zip(const_q.fragmentation_entries, const_ht.fragmentation_entries):
+            assert entry.time == entry_ht.time
+            assert entry.energy_per_mass == entry_ht.energy_per_mass
+
+
+def test_received_energy_matches_analytic_integral():
+    """ Without deceleration and mass loss (a huge, slow-ablating body over a short path), the energy received per
+    unit area is 0.5*v^2 times the air column crossed, as in energyReceivedBeforeErosion. """
+
+    const = _makeConstants()
+    const.fragmentation_on = False
+    const.fragmentation_entries = []
+    const.m_init = 1e6
+    const.sigma = 1e-12
+    const.h_kill = 90e3
+    _run(const)
+
+    ht = np.linspace(const.h_kill, const.h_init, 20001)
+    rho = [MetSimErosionPlanet.atmDensity(h, const) for h in ht]
+    column = np.trapz(rho, ht)/math.cos(const.zenith_angle)
+    expected = 0.5*const.v_init**2*column
+
+    assert abs(const.main_energy_per_area/expected - 1) < 0.02
+
+
 if __name__ == "__main__":
 
     test_identical_to_reference_engine()
@@ -365,5 +414,7 @@ if __name__ == "__main__":
     test_terminated_fragments_recorded_and_runs_repeatable()
     test_grazing_fragment_leaving_the_atmosphere_is_stopped()
     test_deposition_conserves_mass_and_energy()
+    test_any_trigger_quantity_reproduces_height_trigger()
+    test_received_energy_matches_analytic_integral()
 
     print("All MetSimErosionPlanet tests passed.")
