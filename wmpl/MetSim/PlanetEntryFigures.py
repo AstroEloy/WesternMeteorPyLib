@@ -1,0 +1,1123 @@
+""" Figure set of a PlanetEntry study, for sharing: the Earth reference fit and its re-simulation on another planet
+with the fragmentation history pinned to the dynamic pressure.
+
+Figures (PNG and PDF, Earth in blue and the planet in red; planet runs: nominal solid, slowest encounter dashed,
+fastest encounter dash-dot). Planet heights are measured from the planet's mean surface; the grey band marks the
+ground elevations of the central 95% of the surface and the grey line the mean surface:
+    1. Earth reference: light curve and lag against the observations, lag residuals.
+    2. Atmospheres: Earth and planet density profiles, and the differences to the profile used.
+    3. Planet entry speed vs the heliocentric distance of the encounter (planet orbital eccentricity).
+    4. Light curves, Earth vs planet.
+    5. Dynamic pressure pinning: every fragmentation from its Earth height to its planet height.
+    6. Speed and main fragment mass vs height.
+    7. Begin and end heights vs the absolute limiting magnitude.
+    8. Entry angle: fragmentation, where the ablation of the main fragment ends, and the fraction of the surface
+       it reaches while still ablating.
+    9. Entry angle: arrival mass, speed and impact angle of the main fragment across the ground elevations.
+   10. Sensitivity to the Mars atmosphere: model version and representation, dust and solar scenarios, season and
+       local time, against the nominal run (optional, with --atm-variant).
+
+Tables (CSV): fragmentation mapping, run summary, entry angle sweep, the impact conditions of every piece of at
+least 1 g at every ground elevation, and the atmosphere sensitivity. A JSON file collects the numbers.
+
+Usage example:
+
+    python -m wmpl.MetSim.PlanetEntryFigures winchcombe/20210228_215416_sim_fit_latest.json \\
+        --pickle winchcombe/20210228_215416_trajectory.pickle --lc winchcombe/light_curve.csv \\
+        --compare "MCD 6.1 (Vovk et al. 2026)|wmpl/share/Mars_MCD6.1_density_Ls160_lat0_lon0_diurnal_mean.csv|-949" \\
+        --out winchcombe/mars_entry/figures
+
+"""
+
+from __future__ import print_function, division, absolute_import
+
+import argparse
+import csv
+import json
+import math
+import os
+
+import numpy as np
+
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import matplotlib.ticker
+import matplotlib.transforms
+
+from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
+    entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
+from wmpl.MetSim.MetSimErosionCyTools import atmDensityPoly
+
+
+# Colors (validated default palette: blue and red slots), neutral inks for observations and guides
+COLOR_EARTH = '#2a78d6'
+COLOR_PLANET = '#e34948'
+COLOR_OBS = '#52514e'
+COLOR_MUTED = '#8a8984'
+COLOR_GRID = '#e4e3df'
+
+# Planet run styles: the encounter speed is told apart by the line style, never by color alone
+RUN_STYLES = {
+    'nominal': dict(linestyle='-', linewidth=1.8),
+    'slowest': dict(linestyle='--', linewidth=1.2),
+    'fastest': dict(linestyle='-.', linewidth=1.2),
+    }
+RUN_KEYS = ('slowest', 'fastest', 'nominal')
+
+# Observation markers per light curve station
+OBS_MARKERS = ['o', 's', '^', 'D', 'v', 'P']
+
+# Line styles of the comparison atmosphere profiles
+COMPARE_STYLES = [':', (0, (5, 2, 1, 2)), (0, (1, 3)), (0, (6, 3))]
+
+
+def _setStyle():
+    plt.rcParams.update({
+        'font.size': 10,
+        'axes.labelsize': 10,
+        'axes.titlesize': 10,
+        'legend.fontsize': 8.5,
+        'xtick.labelsize': 9,
+        'ytick.labelsize': 9,
+        'axes.edgecolor': COLOR_MUTED,
+        'axes.spines.top': False,
+        'axes.spines.right': False,
+        'axes.grid': True,
+        'grid.color': COLOR_GRID,
+        'grid.linewidth': 0.8,
+        'axes.axisbelow': True,
+        'legend.frameon': False,
+        'savefig.dpi': 300,
+        })
+
+
+def _panelLabel(ax, label):
+    ax.text(0.0, 1.02, label, transform=ax.transAxes, fontsize=11, fontweight='bold', ha='left', va='bottom')
+
+
+def _save(fig, out_dir, name):
+    paths = []
+    for ext in ('png', 'pdf'):
+        path = os.path.join(out_dir, '{:s}.{:s}'.format(name, ext))
+        fig.savefig(path, bbox_inches='tight')
+        paths.append(path)
+    plt.close(fig)
+    return paths
+
+
+def _bottomKm(study, default=0.0):
+    """ Lower limit of the height axes (km): just under the lowest ground elevation considered. """
+
+    if study.terrain is None:
+        return default
+
+    return study.terrain['band_m'][0]/1000 - 0.5
+
+
+def _terrainBand(ax, study, labels=True):
+    """ Grey band of the ground elevations of the central 95% of the surface and the mean surface line, on a
+    height (y) axis in km. """
+
+    if study.terrain is None:
+        return
+
+    band = [b/1000 for b in study.terrain['band_m']]
+    ax.axhspan(band[0], band[1], color=COLOR_MUTED, alpha=0.16, linewidth=0, zorder=0)
+    ax.axhline(0, color=COLOR_MUTED, linewidth=0.9, zorder=1)
+
+    if labels:
+        trans = matplotlib.transforms.blended_transform_factory(ax.transAxes, ax.transData)
+        ax.text(0.01, band[1], '95% of the surface', color=COLOR_OBS, fontsize=7.5, transform=trans,
+            va='bottom', ha='left')
+        ax.text(0.01, 0, 'mean surface', color=COLOR_OBS, fontsize=7.5, transform=trans, va='bottom', ha='left')
+
+
+def loadCompareProfile(spec):
+    """ Comparison atmosphere profile from 'label|path|offset_m': heights of the file (CSV table, or ASCII from
+    the MCD web interface) plus offset_m give the heights from the mean surface. """
+
+    label, path, offset = spec.split('|')
+
+    if path.endswith('.csv'):
+        ht, rho = loadAtmosphereTable(path)
+    else:
+        data = np.loadtxt(path, comments='#')
+        ht, rho = data[:, 0], data[:, 1]
+
+    return label, ht + float(offset), rho
+
+
+def trackToLowest(results):
+    """ Time, leading fragment height, speed and absolute magnitude up to the lowest point of the leading fragment.
+    After a fragment reaches the bottom the leading fragment is another one higher up, which would draw the track
+    backwards; the light of the fragments left in the air at that point is negligible. """
+
+    time_arr, ht, vel, mag = _finiteTrack(results)
+    k = int(np.argmin(ht)) + 1
+
+    return time_arr[:k], ht[:k], vel[:k], mag[:k]
+
+
+def publishedLag(results, traj, dt):
+    """ Simulated lag of the brightest point from the observed begin height, relative to the observed initial
+    speed (convention of the Winchcombe paper plots). Returns heights (m, descending) and lags (m). """
+
+    mask = results.brightest_height_arr <= traj.rbeg_ele
+    ht = results.brightest_height_arr[mask]
+    length = results.brightest_length_arr[mask]
+    lag = length - length[0] - traj.orbit.v_init*np.arange(len(length))*dt
+
+    # Keep the descending part (interpolation needs monotonic heights)
+    keep = np.r_[True, np.diff(ht) < 0]
+
+    return ht[keep], lag[keep]
+
+
+def mainEnd(results):
+    """ Where the ablation of the main fragment ends: its height and state if it stopped ablating (v_kill), or
+    None for the height if it reached the bottom of the simulation still ablating. """
+
+    rec = next((r for r in results.const.terminated_fragments if r['main']), None)
+    frag_main = results.frag_main
+
+    ended = (rec is not None) and (rec['reason'] == 'v_kill')
+
+    return {
+        'ablation_end_km': float(frag_main.h/1000) if ended else None,
+        'mass_kg': float(frag_main.m),
+        'velocity_kms': float(frag_main.v/1000),
+        }
+
+
+
+### FIGURES ###
+
+def figEarthReference(study, out_dir):
+    """ 1. Earth reference fit against the observations. """
+
+    res = study.results_earth
+    traj = study.traj
+    lc = study.lc_data
+
+    fig, (ax_mag, ax_lag, ax_res) = plt.subplots(1, 3, figsize=(12, 5.5), sharey=True,
+        gridspec_kw={'width_ratios': [1.2, 1, 0.8]})
+
+    # (a) Light curve
+    if lc is not None:
+        for site, marker in zip(lc.sites, OBS_MARKERS):
+            ax_mag.scatter(lc.abs_mag_data[site], np.array(lc.height_data[site])/1000, s=13, marker=marker,
+                facecolors='none', edgecolors=COLOR_OBS, linewidths=0.7, label='Observed, ' + site.strip())
+
+    _, ht, _, mag = _finiteTrack(res)
+    ax_mag.plot(mag, ht/1000, color=COLOR_EARTH, linewidth=1.8, label='MetSim fit (reference)')
+    ax_mag.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
+        color=COLOR_EARTH, zorder=5, label='Observed begin / end')
+    ax_mag.set_xlim(2, -11.5)
+    ax_mag.set_xlabel('Absolute magnitude')
+    ax_mag.set_ylabel('Height (km)')
+    ax_mag.legend(loc='upper right')
+    _panelLabel(ax_mag, '(a) Light curve')
+
+    # (b) Lag and (c) residuals, all trajectory stations
+    ht_sim, lag_sim = publishedLag(res, traj, study.const_earth.dt)
+    first = True
+    for obs in traj.observations:
+        m = obs.ignore_list == 0
+        h = obs.model_ht[m]
+        lag = obs.lag[m]
+        ok = (h <= ht_sim.max()) & (h >= ht_sim.min())
+        resid = lag[ok] - np.interp(h[ok], ht_sim[::-1], lag_sim[::-1])
+
+        ax_lag.scatter(lag/1000, h/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6,
+            label='Observed ({:d} stations)'.format(len(traj.observations)) if first else None)
+        ax_res.scatter(resid/1000, h[ok]/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6)
+        first = False
+
+    ax_lag.plot(lag_sim/1000, ht_sim/1000, color=COLOR_EARTH, linewidth=1.8, label='MetSim fit (reference)')
+    ax_lag.set_xlabel('Lag (km)')
+    ax_lag.legend(loc='upper left')
+    _panelLabel(ax_lag, '(b) Lag')
+
+    ax_res.axvline(0, color=COLOR_EARTH, linewidth=1.2)
+    ax_res.set_xlim(-1.6, 1.6)
+    ax_res.set_xlabel('Lag, observed - model (km)')
+    _panelLabel(ax_res, '(c) Lag residuals')
+
+    ax_mag.set_ylim(24, 93)
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig01_earth_reference_fit')
+
+
+def figAtmospheres(study, out_dir, compare=()):
+    """ 2. Density profiles and the differences to the planet profile used by the simulations. """
+
+    planet = study.planet['name']
+    ht_tab, rho_tab = study.ht_tab, study.rho_tab
+    bottom = _bottomKm(study)
+
+    fig, (ax_rho, ax_diff, ax_zoom) = plt.subplots(1, 3, figsize=(15, 6),
+        gridspec_kw={'width_ratios': [1.15, 1, 0.9]})
+
+    # Earth: the density polynomial of the fit, over the heights the fit simulates
+    ht_e = np.linspace(20e3, study.const_earth.h_init, 400)
+    rho_e = np.array([atmDensityPoly(h, study.const_earth.dens_co) for h in ht_e])
+    ax_rho.plot(rho_e, ht_e/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth (NRLMSISE-00 fit of the event)')
+
+    # Planet profile used, with the hydrostatic extension marked
+    ht_ext_top = study.terrain['atm_extension']['ht_free_start_m'] if study.terrain else -np.inf
+    mcd = ht_tab >= ht_ext_top
+    ax_rho.plot(rho_tab[mcd], ht_tab[mcd]/1000, color=COLOR_PLANET, linewidth=1.8,
+        label='{:s}, MCD 6.2 at 0 N 0 E (used)'.format(planet))
+    if study.terrain:
+        ext = ht_tab <= ht_ext_top
+        ax_rho.plot(rho_tab[ext], ht_tab[ext]/1000, color=COLOR_PLANET, linewidth=1.8, linestyle=(0, (2, 1.5)),
+            label='{:s}, hydrostatic extension (used)'.format(planet))
+
+    ht_p = np.linspace(ht_tab[0], study.h_init, 400)
+    rho_poly = 10**np.polynomial.polynomial.polyval(ht_p/1e6, study.dens_co)
+    ax_rho.plot(rho_poly, ht_p/1000, color=COLOR_PLANET, linewidth=1.0, linestyle='--',
+        label='{:s}, 6th order polynomial fit'.format(planet))
+
+    for (label, ht_c, rho_c), style in zip(compare, COMPARE_STYLES):
+        sel = ht_c <= 185e3
+        ax_rho.plot(rho_c[sel], ht_c[sel]/1000, color=COLOR_PLANET, linewidth=1.0, linestyle=style, marker='.',
+            markersize=3, label='{:s}, {:s}'.format(planet, label))
+
+    ax_rho.axhline(study.h_init/1000, color=COLOR_MUTED, linewidth=0.8, linestyle=':')
+    ax_rho.text(3e-8, study.h_init/1000 + 1.5, '{:s} start height ({:.0f} km,\ndensity of Earth at {:.0f} km)'.format(
+        planet, study.h_init/1000, study.const_earth.h_init/1000), fontsize=8, color=COLOR_OBS, va='bottom')
+    _terrainBand(ax_rho, study, labels=False)
+    ax_rho.set_xscale('log')
+    ax_rho.set_xlim(1e-12, 1e-1)
+    ax_rho.set_ylim(bottom, 185)
+    ax_rho.set_xlabel('Atmosphere density (kg m$^{-3}$)')
+    ax_rho.set_ylabel('Height above the mean surface (km)')
+    ax_rho.legend(loc='lower left', fontsize=7.5)
+    _panelLabel(ax_rho, '(a) Density profiles')
+
+    # Differences relative to the profile used, over the whole height range (b) and in the lowest 15 km (c)
+    log_tab = np.log10(rho_tab)
+    ht_d = np.linspace(ht_tab[0], study.h_init, 1600)
+    ref = 10**np.interp(ht_d, ht_tab, log_tab)
+    poly = 10**np.polynomial.polynomial.polyval(ht_d/1e6, study.dens_co)
+
+    for ax in (ax_diff, ax_zoom):
+
+        ax.plot(100*(poly/ref - 1), ht_d/1000, color=COLOR_PLANET, linewidth=1.2, linestyle='--',
+            label='6th order polynomial fit')
+
+        for (label, ht_c, rho_c), style in zip(compare, COMPARE_STYLES):
+            sel = (ht_c <= study.h_init + 5e3) & (ht_c >= ht_tab[0])
+            ref_c = 10**np.interp(ht_c[sel], ht_tab, log_tab)
+            ax.plot(100*(rho_c[sel]/ref_c - 1), ht_c[sel]/1000, color=COLOR_PLANET, linewidth=1.2,
+                linestyle=style, marker='.', markersize=3, label=label)
+
+        ax.axvline(0, color=COLOR_MUTED, linewidth=0.8)
+        ax.set_xlabel('Density difference to the profile used (%)')
+
+    _terrainBand(ax_diff, study, labels=False)
+    ax_diff.set_ylim(bottom, 185)
+    ax_diff.legend(loc='upper right', fontsize=7.5)
+    _panelLabel(ax_diff, '(b) {:s}: differences to the profile used'.format(planet))
+
+    _terrainBand(ax_zoom, study)
+    ax_zoom.set_ylim(bottom, 15)
+    ax_zoom.set_xlim(-10, 25)
+    _panelLabel(ax_zoom, '(c) Lowest 15 km')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig02_atmospheres')
+
+
+def figEntrySpeed(study, out_dir):
+    """ 3. Entry speed on the planet vs the heliocentric distance of the encounter. """
+
+    planet = study.planet
+    env = study.env
+
+    def _v(v_inf):
+        return np.array([entrySpeed(v, planet['gm'], planet['radius'], study.h_init) for v in np.atleast_1d(v_inf)])
+
+    v_lo = _v(env['v_inf_min_arr'])/1000
+    v_hi = _v(env['v_inf_max_arr'])/1000
+    v_nom = _v(study.v_inf_nominal)[0]/1000
+
+    fig, ax = plt.subplots(figsize=(7, 4.8))
+
+    ax.fill_between(env['r_au'], v_lo, v_hi, color=COLOR_PLANET, alpha=0.15, linewidth=0,
+        label='{:s} on its eccentric orbit (range)'.format(planet['name']))
+    ax.plot(env['r_au'], v_lo, color=COLOR_PLANET, linewidth=1.0)
+    ax.plot(env['r_au'], v_hi, color=COLOR_PLANET, linewidth=1.0)
+
+    ax.scatter([planet['a']], [v_nom], color=COLOR_PLANET, s=40, zorder=5,
+        label='Nominal: circular orbit at {:.3f} AU ({:.2f} km/s)'.format(planet['a'], v_nom))
+    ax.scatter([env['r_min_au']], [v_lo.min()], marker='v', color=COLOR_PLANET, s=40, zorder=5,
+        label='Slowest ({:.2f} km/s)'.format(v_lo.min()))
+    ax.scatter([env['r_max_au']], [v_hi.max()], marker='^', color=COLOR_PLANET, s=40, zorder=5,
+        label='Fastest ({:.2f} km/s)'.format(v_hi.max()))
+
+    ax.axhline(study.const_earth.v_init/1000, color=COLOR_EARTH, linewidth=1.8,
+        label='Earth, observed ({:.2f} km/s at {:.0f} km)'.format(study.const_earth.v_init/1000,
+            study.const_earth.h_init/1000))
+
+    q_p = planet['a']*(1 - planet['e'])
+    big_q_p = planet['a']*(1 + planet['e'])
+    for r, label in ((q_p, 'perihelion'), (big_q_p, 'aphelion')):
+        ax.axvline(r, color=COLOR_MUTED, linewidth=0.8, linestyle=':')
+        ax.text(r, 12.2, ' ' + label, fontsize=8, color=COLOR_OBS, rotation=90, va='bottom')
+
+    ax.set_xlabel('Heliocentric distance of the encounter (AU)')
+    ax.set_ylabel('Entry speed at {:.0f} km (km/s)'.format(study.h_init/1000))
+    ax.set_ylim(12, 19)
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=2)
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig03_entry_speed')
+
+
+def figLightCurves(study, runs, out_dir):
+    """ 4. Light curves, Earth vs planet. """
+
+    planet = study.planet['name']
+    traj = study.traj
+    lc = study.lc_data
+
+    fig, ax = plt.subplots(figsize=(7, 7.3))
+
+    if lc is not None:
+        for site, marker in zip(lc.sites, OBS_MARKERS):
+            ax.scatter(lc.abs_mag_data[site], np.array(lc.height_data[site])/1000, s=12, marker=marker,
+                facecolors='none', edgecolors=COLOR_OBS, linewidths=0.7, label='Earth observed, ' + site.strip())
+
+    _, ht, _, mag = _finiteTrack(study.results_earth)
+    ax.plot(mag, ht/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth, reference fit')
+
+    for key in RUN_KEYS:
+        res = runs[key]
+        _, ht, _, mag = trackToLowest(res)
+        ax.plot(mag, ht/1000, color=COLOR_PLANET, **RUN_STYLES[key],
+            label='{:s}, {:s} ({:.1f} km/s)'.format(planet, key, res.const.v_init/1000))
+
+    trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes)
+    for mag_thr, label in ((study.mag_beg, 'begin'), (study.mag_end, 'end')):
+        ax.axvline(mag_thr, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
+        ax.text(mag_thr, 1.01, label, color=COLOR_OBS, fontsize=8, ha='center', va='bottom', transform=trans)
+
+    ax.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
+        color=COLOR_EARTH, zorder=6, label='Earth, observed begin / end')
+
+    _terrainBand(ax, study)
+    ax.set_xlim(4, -13)
+    ax.set_ylim(_bottomKm(study), 108)
+    ax.set_xlabel('Absolute magnitude')
+    ax.set_ylabel('Height above the mean surface (km)')
+    ax.legend(loc='upper right')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig04_lightcurves_earth_vs_{:s}'.format(planet.lower()))
+
+
+def figDynamicPressure(study, runs, out_dir):
+    """ 5. Main fragment dynamic pressure vs height, with every fragmentation mapped from Earth to the planet. """
+
+    planet = study.planet['name']
+    res_e = study.results_earth
+    res_p = runs['nominal']
+
+    fig, ax = plt.subplots(figsize=(7.5, 7.3))
+
+    def _curve(res, color, **kwargs):
+        dyn = res.main_dyn_press_arr
+        mask = np.isfinite(dyn) & (dyn > 0) & (res.main_mass_arr > 0)
+        ax.plot(dyn[mask]/1000, res.main_height_arr[mask]/1000, color=color, **kwargs)
+
+    _curve(res_e, COLOR_EARTH, linewidth=1.8, label='Earth, reference fit')
+    for key in RUN_KEYS:
+        _curve(runs[key], COLOR_PLANET, **RUN_STYLES[key], label='{:s}, {:s}'.format(planet, key))
+
+    unreached = []
+    for entry_e, entry_p in zip(res_e.const.fragmentation_entries, res_p.const.fragmentation_entries):
+
+        if not entry_e.done:
+            continue
+
+        q = entry_e.dyn_pressure/1000
+        ax.scatter(q, entry_e.fragmentation_height/1000, s=24, color=COLOR_EARTH, zorder=5)
+
+        if entry_p.done:
+            ax.plot([q, entry_p.dyn_pressure/1000], [entry_e.fragmentation_height/1000,
+                entry_p.fragmentation_height/1000], color=COLOR_MUTED, linewidth=0.6, zorder=2)
+            ax.scatter(entry_p.dyn_pressure/1000, entry_p.fragmentation_height/1000, s=24, color=COLOR_PLANET,
+                zorder=5)
+        else:
+            unreached.append((entry_e.frag_type, q))
+
+    if unreached:
+        q_min = min(q for _, q in unreached)
+        ax.axvspan(q_min, max(q for _, q in unreached)*1.02, color=COLOR_MUTED, alpha=0.18, linewidth=0)
+        ax.text(q_min*0.97, 70, 'Not reached on {:s}\n(nominal): {:s}'.format(planet,
+            ', '.join(t for t, _ in unreached)), fontsize=8, color=COLOR_OBS, ha='right')
+
+    ax.scatter([], [], s=24, color=COLOR_EARTH, label='Fragmentation on Earth')
+    ax.scatter([], [], s=24, color=COLOR_PLANET, label='Same fragmentation on {:s}'.format(planet))
+
+    _terrainBand(ax, study)
+    ax.set_xscale('log')
+    ax.set_xlim(1, 2e3)
+    ax.set_ylim(_bottomKm(study), 100)
+    ax.set_xlabel('Main fragment dynamic pressure (kPa)')
+    ax.set_ylabel('Height above the mean surface (km)')
+    ax.legend(loc='upper right')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig05_dynamic_pressure_pinning')
+
+
+def figSpeedMass(study, runs, out_dir):
+    """ 6. Leading fragment speed and main fragment mass vs height. """
+
+    planet = study.planet['name']
+
+    fig, (ax_v, ax_m) = plt.subplots(1, 2, figsize=(11, 5.8), sharey=True)
+
+    series = [(study.results_earth, COLOR_EARTH, dict(linewidth=1.8), 'Earth, reference fit')]
+    series += [(runs[key], COLOR_PLANET, RUN_STYLES[key], '{:s}, {:s}'.format(planet, key)) for key in RUN_KEYS]
+
+    for res, color, style, label in series:
+        _, ht, vel, _ = trackToLowest(res)
+        ax_v.plot(vel/1000, ht/1000, color=color, label=label, **style)
+
+        mask = (res.main_mass_arr > 0) & np.isfinite(res.main_height_arr)
+        ax_m.plot(res.main_mass_arr[mask], res.main_height_arr[mask]/1000, color=color, label=label, **style)
+
+    for ax in (ax_v, ax_m):
+        _terrainBand(ax, study, labels=(ax is ax_m))
+
+    ax_v.set_xlabel('Leading fragment speed (km/s)')
+    ax_v.set_ylabel('Height above the mean surface (km)')
+    ax_v.set_ylim(_bottomKm(study), 100)
+    ax_v.legend(loc='upper left')
+    _panelLabel(ax_v, '(a) Speed')
+
+    ax_m.set_xscale('log')
+    ax_m.set_xlabel('Main fragment mass (kg)')
+    _panelLabel(ax_m, '(b) Main fragment mass')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig06_speed_and_mass')
+
+
+def figBeginEnd(study, runs, out_dir):
+    """ 7. Begin and end heights vs the absolute limiting magnitude. """
+
+    planet = study.planet['name']
+    traj = study.traj
+    mag_lims = np.arange(-9, 4.01, 0.25)
+
+    fig, ax = plt.subplots(figsize=(7, 5.8))
+
+    for res, color, name in ((study.results_earth, COLOR_EARTH, 'Earth'), (runs['nominal'], COLOR_PLANET,
+        planet + ', nominal')):
+
+        segments = [luminousSegment(res, m, m) for m in mag_lims]
+        beg = np.array([np.nan if s['begin_ht'] is None else s['begin_ht']/1000 for s in segments])
+        end = np.array([np.nan if s['end_ht'] is None else s['end_ht']/1000 for s in segments])
+
+        ax.plot(mag_lims, beg, color=color, linewidth=1.8, label='{:s}, begin'.format(name))
+        ax.plot(mag_lims, end, color=color, linewidth=1.8, linestyle='--', label='{:s}, end'.format(name))
+
+    ax.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
+        color=COLOR_EARTH, zorder=5, label='Earth, observed begin / end')
+
+    trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes)
+    for mag_thr, label in ((study.mag_beg, 'begin'), (study.mag_end, 'end')):
+        ax.axvline(mag_thr, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
+        ax.text(mag_thr, 1.01, label, color=COLOR_OBS, fontsize=8, ha='center', va='bottom', transform=trans)
+
+    _terrainBand(ax, study)
+    ax.set_xlim(mag_lims[-1], mag_lims[0])
+    ax.set_ylim(_bottomKm(study), 110)
+    ax.set_xlabel('Absolute limiting magnitude')
+    ax.set_ylabel('Height above the mean surface (km)')
+    ax.legend(loc='center left')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig07_begin_end_vs_limiting_magnitude')
+
+
+def figOutcome(study, sweep, out_dir):
+    """ 8. Entry angle: fragmentation, where the ablation of the main fragment ends, and the fraction of the
+    surface it reaches while still ablating. """
+
+    planet = study.planet['name']
+    n_entries = len(study.const_earth.fragmentation_entries)
+    z_nominal = math.degrees(study.zenith_angle)
+    bottom = _bottomKm(study)
+
+    fig, (ax_n, ax_h, ax_f) = plt.subplots(1, 3, figsize=(14, 4.9), sharex=True)
+
+    for key in RUN_KEYS:
+        rows = sweep[key]
+        z = np.array([r['zenith_deg'] for r in rows])
+        style = dict(color=COLOR_PLANET, **RUN_STYLES[key])
+        label = '{:s}, {:s} ({:.1f} km/s)'.format(planet, key, rows[0]['v_entry_kms'])
+
+        ax_n.plot(z, [r['n_fragmentations'] for r in rows], drawstyle='steps-mid', label=label, **style)
+
+        # End of ablation of the main fragment: below the lowest elevation if it reaches it still ablating
+        h_end = np.array([np.nan if r['main_ablation_end_km'] is None else r['main_ablation_end_km'] for r in rows])
+        reaches = np.isnan(h_end)
+        ax_h.plot(z, np.where(reaches, bottom, h_end), **style)
+        ax_h.scatter(z[~reaches], h_end[~reaches], s=14, color='white', edgecolors=COLOR_PLANET, linewidths=0.9,
+            zorder=5)
+        ax_h.scatter(z[reaches], np.full(reaches.sum(), bottom), s=22, marker='v', color=COLOR_PLANET, zorder=5)
+
+        frac = np.array([r['surface_fraction_arrives_ablating'] for r in rows])
+        ax_f.plot(z, 100*frac, **style)
+
+    ax_n.axhline(n_entries, color=COLOR_EARTH, linewidth=1.8, label='Earth, reference ({:.1f} deg)'.format(
+        math.degrees(study.const_earth.zenith_angle)))
+
+    _terrainBand(ax_h, study)
+    ax_h.scatter([], [], s=14, color='white', edgecolors=COLOR_PLANET, label='Ablation ends here')
+    ax_h.scatter([], [], s=22, marker='v', color=COLOR_PLANET, label='Still ablating at the lowest ground')
+
+    for ax in (ax_n, ax_h, ax_f):
+        ax.axvline(z_nominal, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
+        ax.set_xlabel('Zenith angle at {:.0f} km (deg)'.format(study.h_init/1000))
+
+    ax_n.set_ylabel('Fragmentations performed (of {:d})'.format(n_entries))
+    ax_n.set_ylim(0, n_entries + 1)
+    ax_n.legend(loc='lower left', fontsize=7.5)
+    _panelLabel(ax_n, '(a) Fragmentation')
+
+    ax_h.set_ylabel('End of ablation of the main fragment (km)')
+    ax_h.set_ylim(bottom - 0.5, 11)
+    ax_h.legend(loc='upper left', fontsize=7.5)
+    _panelLabel(ax_h, '(b) Where ablation ends')
+
+    ax_f.set_ylabel('Surface where it arrives still ablating (%)')
+    ax_f.set_ylim(0, 102)
+    _panelLabel(ax_f, '(c) Fraction of {:s}\'s surface'.format(planet))
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig08_entry_angle_outcome')
+
+
+def figArrival(study, sweep, out_dir):
+    """ 9. Entry angle: arrival mass, speed and kinetic energy of the main fragment across the ground elevations.
+    Lines: arrival at the mean surface. Band (nominal speed only): range over the ground elevations of the central
+    95% of the surface where the main fragment still arrives ablating, split at the mean surface - darker for the
+    terrain above it (up to the top of the band), lighter for the terrain below it (down to the lowest ground it
+    still reaches ablating), so the mean-surface line is the boundary between the two tones. At large zenith
+    angles only the darker tone remains: the ablation ends above the mean surface and only higher terrain is
+    reached still ablating. The top axis gives the impact angle from the horizontal at the mean surface, which
+    only depends on the geometry (it is the same for every speed, and changes by less than a degree across the
+    band). """
+
+    planet = study.planet['name']
+    z_nominal = math.degrees(study.zenith_angle)
+    radius = study.planet['radius']
+    h_init = study.h_init
+
+    def _impactAngle(zenith_deg):
+        sin_z = np.clip((radius + h_init)/radius*np.sin(np.radians(zenith_deg)), -1, 1)
+        return 90 - np.degrees(np.arcsin(sin_z))
+
+    def _zenithFromImpactAngle(angle_deg):
+        sin_z = np.clip(np.sin(np.radians(90 - angle_deg))*radius/(radius + h_init), -1, 1)
+        return np.degrees(np.arcsin(sin_z))
+
+    fig, axes = plt.subplots(1, 3, figsize=(14, 5.2), sharex=True)
+    fields = ('mass_kg', 'velocity_kms', 'kinetic_energy_MJ')
+
+    for key in RUN_KEYS:
+        rows = sweep[key]
+        z = np.array([r['zenith_deg'] for r in rows])
+        style = dict(color=COLOR_PLANET, **RUN_STYLES[key])
+        label = '{:s}, {:s} ({:.1f} km/s), at the mean surface'.format(planet, key, rows[0]['v_entry_kms'])
+
+        for ax, field in zip(axes, fields):
+
+            at_mean = np.array([np.nan if r['arrival_mean'] is None else r['arrival_mean'][field] for r in rows])
+            ax.plot(z, at_mean, label=label, **style)
+
+            if key == 'nominal':
+
+                for range_key, alpha, label_band in (
+                    ('arrival_range_above', 0.32, 'terrain above the mean surface'),
+                    ('arrival_range_below', 0.12, 'terrain below the mean surface')):
+
+                    lo = np.array([np.nan if r[range_key] is None else r[range_key][field][0] for r in rows])
+                    hi = np.array([np.nan if r[range_key] is None else r[range_key][field][1] for r in rows])
+                    ax.fill_between(z, lo, hi, color=COLOR_PLANET, alpha=alpha, linewidth=0,
+                        label='{:s}, nominal, {:s}'.format(planet, label_band))
+
+    for ax in axes:
+        ax.axvline(z_nominal, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
+        ax.set_xlabel('Zenith angle at {:.0f} km (deg)'.format(study.h_init/1000))
+        top = ax.secondary_xaxis('top', functions=(_impactAngle, _zenithFromImpactAngle))
+        top.set_xlabel('Impact angle from the horizontal at the mean surface (deg)', fontsize=8.5)
+
+    axes[0].set_ylabel('Main fragment arrival mass (kg)')
+    axes[1].set_ylabel('Main fragment arrival speed (km/s)')
+    axes[2].set_ylabel('Main fragment kinetic energy at arrival (MJ)')
+    axes[1].legend(loc='upper right', fontsize=7.5)
+    for ax, label in zip(axes, ('(a) Mass', '(b) Speed', '(c) Kinetic energy')):
+        ax.text(0.0, 1.16, label, transform=ax.transAxes, fontsize=11, fontweight='bold', ha='left',
+            va='bottom')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig09_arrival_conditions')
+
+### ###
+
+
+
+def parseAtmosphereVariant(spec):
+    """ Atmosphere variant from 'group|label|path|to_areoid[|poly]': path 'nominal' is the planet default table,
+    to_areoid is added to the table heights to get heights above the areoid (m), and 'poly' runs the variant with
+    its 6th order density polynomial instead of the table. """
+
+    parts = spec.split('|')
+    mode = parts[4] if len(parts) > 4 else 'table'
+
+    return parts[0], parts[1], parts[2], float(parts[3]), mode
+
+
+def atmosphereVariantRows(study, variants):
+    """ Nominal-speed, nominal-geometry run for every atmosphere variant, and its key numbers.
+
+    Arguments:
+        study: [SimpleNamespace] Nominal study (from setupStudy).
+        variants: [list] (group, label, path, to_areoid, mode) tuples, see parseAtmosphereVariant.
+
+    Return:
+        [list of dict] One row per variant.
+
+    """
+
+    def _density(vstudy, ht, table):
+        if table:
+            return 10**np.interp(ht, vstudy.ht_tab, np.log10(vstudy.rho_tab))
+        return 10**np.polynomial.polynomial.polyval(ht/1e6, vstudy.dens_co)
+
+    rows = []
+    for group, label, path, to_areoid, mode in variants:
+
+        if path == 'nominal':
+            vstudy = study
+        else:
+            vstudy = setupStudy(study.json_path, study.pickle_path, planet_name=study.planet['name'], atm_csv=path,
+                atm_to_areoid=to_areoid)
+
+        table = (mode != 'poly')
+        res = runSim(planetConstants(vstudy, atm_table=table))
+
+        summ = runSummary(res, study.mag_beg, study.mag_end)
+        end = mainEnd(res)
+        at_mean = next(a for a in arrivalStates(res) if a['ground_m'] == 0.0)['main']
+        arrives = (at_mean['fate'] == 'arrives ablating')
+        ht_end = vstudy.terrain['band_m'][0] if end['ablation_end_km'] is None else end['ablation_end_km']*1000
+
+        row = {'group': group, 'label': label}
+        for ht in (10e3, 60e3):
+            row['density_vs_nominal_{:.0f}km_percent'.format(ht/1000)] = float(100*(_density(vstudy, ht, table)
+                /_density(study, ht, True) - 1))
+        row.update({
+            'start_ht_km': summ['h_init_km'],
+            'begin_ht_km': summ['begin_ht_km'],
+            'peak_abs_mag': summ['peak_abs_mag'],
+            'peak_ht_km': summ['peak_ht_km'],
+            'n_fragmentations': int(sum(entry.done for entry in res.const.fragmentation_entries)),
+            'main_ablation_end_km': end['ablation_end_km'],
+            'main_mean_surface_velocity_kms': at_mean['velocity_kms'] if arrives else None,
+            'main_mean_surface_mass_kg': at_mean['mass_kg'] if arrives else None,
+            'main_final_mass_kg': at_mean['mass_kg'] if arrives else end['mass_kg'],
+            'surface_fraction_arrives_ablating': areaFractionAbove(study.terrain['hypsometry'], ht_end),
+            })
+        rows.append(row)
+
+        print("Atmosphere variant done: {:s} / {:s}".format(group, label))
+
+    return rows
+
+
+def figAtmosphereSensitivity(study, rows, out_dir):
+    """ 10. Sensitivity of the planet results to the atmosphere: one row per variant, grouped, one panel per
+    quantity, with the nominal value as a vertical line. """
+
+    planet = study.planet['name']
+    n_entries = len(study.const_earth.fragmentation_entries)
+
+    # (key, title, scale, x range): a number is the minimum span centred on the nominal value, so that small
+    #   differences also look small; a tuple is a fixed range
+    columns = [
+        ('density_vs_nominal_10km_percent', 'Density at 10 km\nvs nominal (%)', 1, 20.0),
+        ('density_vs_nominal_60km_percent', 'Density at 60 km\nvs nominal (%)', 1, 40.0),
+        ('begin_ht_km', 'Begin height\n(km)', 1, 6.0),
+        ('peak_abs_mag', 'Peak absolute\nmagnitude', 1, 1.0),
+        ('peak_ht_km', 'Peak height\n(km)', 1, 6.0),
+        ('n_fragmentations', 'Fragmentations\n(of {:d})'.format(n_entries), 1, (-0.5, n_entries + 0.5)),
+        ('main_final_mass_kg', 'Main fragment final\nmass (kg)', 1, 0.2),
+        ('main_mean_surface_velocity_kms', 'Arrival speed at the\nmean surface (km/s)', 1, 1.5),
+        ('surface_fraction_arrives_ablating', 'Surface reached\nstill ablating (%)', 100, (0.0, 100.0)),
+        ]
+
+    # Row positions: a header per group, then its variants
+    y_pos, y_labels, bold = [], [], []
+    positions = {}
+    y = 0.0
+    for group in dict.fromkeys(r['group'] for r in rows):
+        y_pos.append(y)
+        y_labels.append(group)
+        bold.append(True)
+        y += 1.0
+        for i, r in enumerate(rows):
+            if r['group'] == group:
+                positions[i] = y
+                y_pos.append(y)
+                y_labels.append(r['label'])
+                bold.append(False)
+                y += 1.0
+        y += 0.4
+
+    nominal = rows[0]
+
+    fig, axes = plt.subplots(1, len(columns), figsize=(19, 0.33*y + 1.6), sharey=True)
+
+    for ax, (key, title, scale, x_range) in zip(axes, columns):
+
+        if nominal[key] is not None:
+            ax.axvline(scale*nominal[key], color=COLOR_PLANET, linewidth=1.0, alpha=0.6, zorder=1)
+
+        for i, r in enumerate(rows):
+            if r[key] is None:
+                continue
+            is_nominal = (i == 0)
+            ax.scatter(scale*r[key], positions[i], s=46 if is_nominal else 24, color=COLOR_PLANET, zorder=3,
+                edgecolors='black' if is_nominal else 'none', linewidths=0.8)
+
+        if isinstance(x_range, tuple):
+            ax.set_xlim(*x_range)
+        else:
+            values = [scale*r[key] for r in rows if r[key] is not None]
+            centre = scale*nominal[key]
+            half = max(x_range/2, max(abs(v - centre) for v in values)*1.1)
+            ax.set_xlim(centre - half, centre + half)
+
+        ax.set_title(title, fontsize=9)
+        ax.tick_params(axis='x', labelsize=8)
+        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(nbins=3))
+        if key == 'peak_abs_mag':
+            ax.xaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter('%.1f'))
+        ax.grid(axis='y', visible=False)
+
+    axes[0].set_yticks(y_pos)
+    axes[0].set_yticklabels(y_labels, fontsize=8.5)
+    for tick, is_bold in zip(axes[0].get_yticklabels(), bold):
+        if is_bold:
+            tick.set_fontweight('bold')
+    axes[0].invert_yaxis()
+    axes[0].tick_params(axis='y', length=0)
+
+    fig.suptitle('{:s} atmosphere: effect on the results (nominal speed and zenith angle; the circled point and '
+        'the vertical line are the nominal atmosphere)'.format(planet), fontsize=10, x=0.01, ha='left')
+
+    fig.tight_layout()
+    return _save(fig, out_dir, 'fig10_atmosphere_sensitivity')
+
+
+def _sweepRow(study, res, zenith, v_entry, run_key):
+    """ Numbers of one entry angle sweep run, and the impact condition rows of its pieces. """
+
+    summ = runSummary(res, study.mag_beg, study.mag_end)
+    end = mainEnd(res)
+    arrivals = arrivalStates(res)
+
+    band = study.terrain['band_m']
+    datum = study.terrain['datum_elevation_m']
+    hyps = study.terrain['hypsometry']
+
+    # Fraction of the surface higher than where the main fragment stops ablating, i.e. reached still ablating
+    if end['ablation_end_km'] is None:
+        surface_fraction = areaFractionAbove(hyps, band[0])
+    else:
+        surface_fraction = areaFractionAbove(hyps, end['ablation_end_km']*1000)
+
+    # Arrival of the main fragment at the mean surface and its range over the band
+    at_mean = next(a for a in arrivals if a['ground_m'] == 0.0)
+    arrival_mean = at_mean['main'] if at_mean['main']['fate'] == 'arrives ablating' else None
+
+    def _arrivalRange(ground_lo, ground_hi):
+        mains = [a['main'] for a in arrivals if (ground_lo <= a['ground_m'] <= ground_hi)
+            and (a['main']['fate'] == 'arrives ablating')]
+        if not mains:
+            return None
+        return {field: (min(m[field] for m in mains), max(m[field] for m in mains))
+            for field in ('mass_kg', 'velocity_kms', 'impact_angle_deg', 'kinetic_energy_MJ')}
+
+    # Over the whole band, and split at the mean surface (higher and lower terrain)
+    arrival_range = _arrivalRange(band[0], band[1])
+    arrival_range_above = _arrivalRange(0.0, band[1])
+    arrival_range_below = _arrivalRange(band[0], 0.0)
+
+    others_mean = [p for p in at_mean['pieces_arriving'] if not p['main']]
+    others_ended = [p for p in at_mean['pieces_ended_above'] if not p['main']]
+
+    row = {
+        'zenith_deg': math.degrees(zenith),
+        'v_entry_kms': v_entry/1000,
+        'n_fragmentations': int(sum(entry.done for entry in res.const.fragmentation_entries)),
+        'peak_abs_mag': summ['peak_abs_mag'],
+        'peak_ht_km': summ['peak_ht_km'],
+        'begin_ht_km': summ['begin_ht_km'],
+        'max_main_dyn_pressure_kPa': summ['max_main_dyn_pressure_kPa'],
+        'main_ablation_end_km': end['ablation_end_km'],
+        'surface_fraction_arrives_ablating': surface_fraction,
+        'arrival_mean': arrival_mean,
+        'arrival_range': arrival_range,
+        'arrival_range_above': arrival_range_above,
+        'arrival_range_below': arrival_range_below,
+        'other_pieces_arriving_mean_surface': int(sum(p['number'] for p in others_mean)),
+        'other_pieces_arriving_mean_surface_kg': float(sum(p['number']*p['mass_kg'] for p in others_mean)),
+        'other_pieces_ended_above_mean_surface': int(sum(p['number'] for p in others_ended)),
+        }
+
+    impact_rows = []
+    for a in arrivals:
+        for p in a['pieces_arriving']:
+            impact_rows.append({
+                'run': run_key,
+                'v_entry_kms': round(v_entry/1000, 3),
+                'zenith_start_deg': round(math.degrees(zenith), 2),
+                'ground_elevation_km': a['ground_m']/1000,
+                'ground_elevation_above_areoid_km': (a['ground_m'] + datum)/1000,
+                'piece': 'main' if p['main'] else 'fragment',
+                'number': p['number'],
+                'mass_kg': p['mass_kg'],
+                'bulk_density_kg_m3': p['bulk_density_kg_m3'],
+                'diameter_m': p['diameter_m'],
+                'impact_speed_kms': p['velocity_kms'],
+                'impact_angle_deg': p['impact_angle_deg'],
+                'kinetic_energy_MJ': p['kinetic_energy_MJ'],
+                })
+
+    return row, impact_rows
+
+
+def _flatRow(row):
+    """ Sweep row for the CSV table: the arrival dictionaries flattened. """
+
+    flat = {k: v for k, v in row.items() if k not in ('arrival_mean', 'arrival_range', 'arrival_range_above',
+        'arrival_range_below')}
+    for field in ('mass_kg', 'velocity_kms', 'impact_angle_deg', 'kinetic_energy_MJ'):
+        flat['main_arrival_mean_surface_' + field] = None if row['arrival_mean'] is None \
+            else row['arrival_mean'][field]
+        flat['main_arrival_band_min_' + field] = None if row['arrival_range'] is None \
+            else row['arrival_range'][field][0]
+        flat['main_arrival_band_max_' + field] = None if row['arrival_range'] is None \
+            else row['arrival_range'][field][1]
+
+    return flat
+
+
+def _writeCsv(path, rows):
+    with open(path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: (round(v, 5) if isinstance(v, float) else v) for k, v in row.items()})
+
+
+def makeFigureSet(study, out_dir, compare=(), zenith_grid=None, atm_variants=None):
+    """ Run the planet simulations of the study and write the figures, tables and a JSON with the numbers.
+
+    Arguments:
+        study: [SimpleNamespace] From PlanetEntry.setupStudy (with a terrain band).
+        out_dir: [str] Output directory.
+
+    Keyword arguments:
+        compare: [list] (label, heights from the mean surface in m, densities) of other atmosphere profiles to
+            compare with in figure 2.
+        zenith_grid: [ndarray] Zenith angles at the start height (deg) for the entry angle sweep.
+        atm_variants: [list] Atmosphere variants for figure 10 (see parseAtmosphereVariant); the first one should
+            be the nominal atmosphere.
+
+    Return:
+        [dict] Numbers and output paths.
+
+    """
+
+    _setStyle()
+    os.makedirs(out_dir, exist_ok=True)
+
+    if study.terrain is None:
+        raise ValueError("The figure set needs a planet with a terrain band (atmosphere referenced to the areoid)")
+
+    if zenith_grid is None:
+        zenith_grid = np.arange(15, 72.1, 3.0)
+
+    planet = study.planet
+    env = study.env
+    speeds = {'nominal': study.v_inf_nominal, 'slowest': env['v_inf_min'], 'fastest': env['v_inf_max']}
+
+    # Runs at the observed zenith angle
+    runs = {key: runSim(planetConstants(study, v_inf=v_inf)) for key, v_inf in speeds.items()}
+
+    # Entry angle sweep (the observed zenith angle included, grid points closer than 0.5 deg to it left out)
+    z_nominal = math.degrees(study.zenith_angle)
+    zenith_grid = np.asarray(zenith_grid, dtype=float)
+    zeniths = np.sort(np.r_[zenith_grid[np.abs(zenith_grid - z_nominal) >= 0.5], z_nominal])
+    sweep = {}
+    impact_rows = []
+    for key, v_inf in speeds.items():
+        v_entry = entrySpeed(v_inf, planet['gm'], planet['radius'], study.h_init)
+        sweep[key] = []
+        for z in zeniths:
+            res = runSim(planetConstants(study, v_inf=v_inf, zenith_angle=math.radians(z)))
+            row, rows_impact = _sweepRow(study, res, math.radians(z), v_entry, key)
+            sweep[key].append(row)
+            impact_rows += rows_impact
+        print("Entry angle sweep done: {:s}".format(key))
+
+
+    ### Tables ###
+
+    frag_rows = []
+    for i, entry_e in enumerate(study.results_earth.const.fragmentation_entries):
+        row = {
+            'entry': i,
+            'type': entry_e.frag_type,
+            'mass_percent': entry_e.mass_percent,
+            'number': entry_e.number,
+            'earth_ht_km': entry_e.fragmentation_height/1000,
+            'dyn_pressure_kPa': entry_e.dyn_pressure/1000,
+            'earth_velocity_kms': entry_e.velocity/1000,
+            }
+        for key in ('nominal', 'slowest', 'fastest'):
+            entry_p = runs[key].const.fragmentation_entries[i]
+            row['{:s}_{:s}_ht_km'.format(planet['name'].lower(), key)] = \
+                entry_p.fragmentation_height/1000 if entry_p.done else None
+        frag_rows.append(row)
+
+    run_rows = []
+    for name, res in [('Earth', study.results_earth)] + [(planet['name'] + ' ' + key, runs[key])
+        for key in ('nominal', 'slowest', 'fastest')]:
+
+        summ = runSummary(res, study.mag_beg, study.mag_end)
+        end = mainEnd(res)
+        row = {
+            'run': name,
+            'v_entry_kms': summ['v_init_kms'],
+            'start_ht_km': summ['h_init_km'],
+            'zenith_start_deg': summ['zenith_angle_deg'],
+            'begin_ht_km': summ['begin_ht_km'],
+            'end_ht_km': summ['end_ht_km'],
+            'luminous_duration_s': summ['luminous_duration_s'],
+            'peak_abs_mag': summ['peak_abs_mag'],
+            'peak_ht_km': summ['peak_ht_km'],
+            'max_main_dyn_pressure_kPa': summ['max_main_dyn_pressure_kPa'],
+            'n_fragmentations': int(sum(entry.done for entry in res.const.fragmentation_entries)),
+            'main_ablation_end_km': end['ablation_end_km'],
+            }
+
+        if name == 'Earth':
+            row.update({'main_mean_surface_fate': None, 'main_mean_surface_mass_kg': end['mass_kg'],
+                'main_mean_surface_velocity_kms': end['velocity_kms'], 'main_mean_surface_impact_angle_deg': None})
+        else:
+            at_mean = next(a for a in arrivalStates(res) if a['ground_m'] == 0.0)['main']
+            row.update({
+                'main_mean_surface_fate': at_mean['fate'],
+                'main_mean_surface_mass_kg': at_mean.get('mass_kg'),
+                'main_mean_surface_velocity_kms': at_mean.get('velocity_kms'),
+                'main_mean_surface_impact_angle_deg': at_mean.get('impact_angle_deg'),
+                })
+
+        run_rows.append(row)
+
+    sweep_rows = [dict(run=key, **_flatRow(row)) for key in ('nominal', 'slowest', 'fastest') for row in sweep[key]]
+
+    _writeCsv(os.path.join(out_dir, 'table1_fragmentation_mapping.csv'), frag_rows)
+    _writeCsv(os.path.join(out_dir, 'table2_run_summary.csv'), run_rows)
+    _writeCsv(os.path.join(out_dir, 'table3_entry_angle_sweep.csv'), sweep_rows)
+    _writeCsv(os.path.join(out_dir, 'table4_impact_conditions.csv'), impact_rows)
+
+    ### ###
+
+
+    ### Figures ###
+
+    figures = {
+        'fig01': figEarthReference(study, out_dir),
+        'fig02': figAtmospheres(study, out_dir, compare=compare),
+        'fig03': figEntrySpeed(study, out_dir),
+        'fig04': figLightCurves(study, runs, out_dir),
+        'fig05': figDynamicPressure(study, runs, out_dir),
+        'fig06': figSpeedMass(study, runs, out_dir),
+        'fig07': figBeginEnd(study, runs, out_dir),
+        'fig08': figOutcome(study, sweep, out_dir),
+        'fig09': figArrival(study, sweep, out_dir),
+        }
+
+    atm_rows = None
+    if atm_variants:
+        atm_rows = atmosphereVariantRows(study, atm_variants)
+        _writeCsv(os.path.join(out_dir, 'table5_atmosphere_sensitivity.csv'), atm_rows)
+        figures['fig10'] = figAtmosphereSensitivity(study, atm_rows, out_dir)
+
+    ### ###
+
+
+    terrain = {k: v for k, v in study.terrain.items() if k != 'hypsometry'}
+    numbers = {
+        'kinematics': study.kinematics,
+        'validation': study.validation,
+        'terrain': terrain,
+        'mag_threshold_begin': study.mag_beg,
+        'mag_threshold_end': study.mag_end,
+        'fragmentation_mapping': frag_rows,
+        'runs': run_rows,
+        'entry_angle_sweep': sweep_rows,
+        'atmosphere_sensitivity': atm_rows,
+        'figures': figures,
+        }
+
+    with open(os.path.join(out_dir, 'numbers.json'), 'w') as f:
+        json.dump(numbers, f, indent=2, default=float)
+
+    return numbers
+
+
+
+if __name__ == "__main__":
+
+    arg_parser = argparse.ArgumentParser(description="Figure set of a PlanetEntry study.")
+
+    arg_parser.add_argument('json', metavar='SIM_FIT_JSON', help="MetSim fit (sim_fit JSON).")
+    arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle of the event.")
+    arg_parser.add_argument('--lc', default=None, help="Light curve CSV used for the fit.")
+    arg_parser.add_argument('--planet', default='Mars')
+    arg_parser.add_argument('--atm', default=None, help="Atmosphere profile CSV, overrides the planet default.")
+    arg_parser.add_argument('--compare', action='append', default=[], help="Another atmosphere profile to compare "
+        "with, as 'label|path|offset_m' (offset added to the file heights to get heights from the mean surface). "
+        "Can be repeated.")
+    arg_parser.add_argument('--atm-variant', action='append', default=[], help="Atmosphere variant for figure 10, "
+        "as 'group|label|path|to_areoid[|poly]' (path 'nominal' for the planet default; to_areoid is added to the "
+        "table heights to get heights above the areoid). The first one should be the nominal. Can be repeated.")
+    arg_parser.add_argument('--out', required=True, help="Output directory.")
+
+    cml_args = arg_parser.parse_args()
+
+    study = setupStudy(cml_args.json, cml_args.pickle, lc_path=cml_args.lc, planet_name=cml_args.planet,
+        atm_csv=cml_args.atm)
+
+    compare = [loadCompareProfile(spec) for spec in cml_args.compare]
+
+    atm_variants = [parseAtmosphereVariant(spec) for spec in cml_args.atm_variant]
+
+    numbers = makeFigureSet(study, cml_args.out, compare=compare, atm_variants=atm_variants)
+
+    print("Figures and tables written to {:s}".format(os.path.abspath(cml_args.out)))
