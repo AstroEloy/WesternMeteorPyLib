@@ -18,6 +18,7 @@ time step, or before you change the simulation.
 - [Stepping through time](#stepping-through-time)
 - [Erosion into grains](#erosion-into-grains)
 - [Fragmentation entries](#fragmentation-entries)
+- [Other planets, the ground and grazing paths](#other-planets-the-ground-and-grazing-paths)
 - [Checks against an exact solution](#checks-against-an-exact-solution)
 - [Old fits run again](#old-fits-run-again)
 - [Choosing the time step](#choosing-the-time-step)
@@ -171,6 +172,43 @@ count of active fragments, which ends the simulation when it reaches zero, must 
 are really active, also after a disruption.
 
 ![Fragmentation entries and the count of active fragments](figures/MetSim_fragmentation.png)
+
+## Other planets, the ground and grazing paths
+
+The simulation runs on any planet. The constants give its radius (`r_earth`), its surface gravity (`G0`,
+9.81 m/s^2 by default) and its atmosphere as a density table (`atm_density_model = 'table'`,
+`atm_table_ht`, `atm_table_log10_rho`, e.g. from the Mars Climate Database). The luminous and ionization
+efficiencies stay those calibrated in air. `wmpl.MetSim.PlanetEntry` simulates a fit of an event on Earth on
+Mars this way.
+
+A fragmentation entry can be performed when a quantity of the main fragment reaches a value, instead of at a
+height: `trigger_quantity` is `'dyn_pressure'`, `'energy_per_area'` or `'energy_per_mass'` (the aerodynamic
+energy received since the beginning, `main_energy_per_area` and `main_energy_per_mass` of the constants), or
+`'density'`, and `trigger_value` is the value. The entry is performed on the first step at which the
+quantity reaches the value, whatever the height; if the value is never reached, the entry is never
+performed. Every entry performed records its height and the four quantities, so that a run on Earth gives
+the values that pin the same events on another planet. The triggers are kept in the JSON constants; the
+text fragmentation file of the GUI has no column for them.
+
+For paths which reach the ground or leave the atmosphere, four options record what happens. None of them
+is on by default, and they do not change the run:
+
+- `kill_escaped`: stops a fragment of a grazing path when it climbs back above the start height after the
+  perigee of the straight path, where it has left the atmosphere. Otherwise it flies on.
+- `record_terminated`: records every fragment stopped with mass left (below `v_kill`, below `h_kill`, e.g.
+  the ground, or leaving the atmosphere) in `terminated_fragments`, with its state and the grains which end
+  with it.
+- `record_heights`: records the state of every fragment crossing these heights (e.g. ground elevations) in
+  `height_crossings`, interpolated within the step, so that one run down to the lowest ground gives the
+  arrival at every elevation.
+- `deposition_bin`: records the mass ablated and the kinetic energy lost per height bin in
+  `deposition_mass` and `deposition_energy`. What is deposited plus what the stopped fragments carry is the
+  initial mass and kinetic energy, plus the work of gravity, except that the grains of the dust entries and
+  of a disruption are made without the erosion bins and lose about 1e-4 of their mass.
+
+The MetSim GUI cannot run another planet yet: when it opens constants with a trajectory, it fits the
+atmosphere of the Earth (MSIS) to the trajectory and converts the speed and the zenith angle to the ground
+of the Earth.
 
 ## Checks against an exact solution
 

@@ -5,8 +5,9 @@ Every complex fragmentation entry of the Earth fit is performed on the other pla
 the main fragment (rho_atm*v^2, Gamma = 1) reaches the value it had at that entry on Earth. Entries whose dynamic
 pressure is never reached are not performed. The physical properties of the meteoroid (mass, density, ablation
 and erosion coefficients, grain masses, luminous efficiency, P_0m) are the ones of the Earth fit; only the
-atmosphere, the entry speed, the planet radius and gravity change. The simulation is done with the planetary copy
-of the erosion engine, wmpl.MetSim.MetSimErosionPlanet.
+atmosphere, the entry speed, the planet radius and gravity change. The simulation is done with the MetSim erosion
+engine (wmpl.MetSim.MetSimErosion), with the gravity, the radius and the atmosphere table of the planet in its
+constants and the entries triggered by the dynamic pressure (see MetSimErosion.applyFragmentationEntries).
 
 Entry conditions:
     - Start height: the height at which the planet's atmosphere has the density of the Earth start height.
@@ -52,12 +53,13 @@ import csv
 import json
 import math
 import os
+import shutil
+import tempfile
 from types import SimpleNamespace
 
 import numpy as np
 
 import wmpl.MetSim.MetSimErosion as MetSimErosion
-import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
 from wmpl.MetSim.GUI import loadConstants, saveConstants, SimulationResults, LightCurveContainer
 from wmpl.Utils.Pickling import loadPickle
 
@@ -565,21 +567,18 @@ def heightForDensity(ht, rho, rho_target):
 ### SIMULATION ###
 
 def loadFitConstants(json_path):
-    """ Load a MetSim fit into the Constants class of MetSimErosionPlanet and check that it can be pinned to the
-    dynamic pressure.
+    """ Load MetSim constants (a fit, or a planet run saved by runPlanetEntry, with its triggers) and check that
+    they can be pinned to the dynamic pressure.
 
     Arguments:
         json_path: [str] Path to the MetSim sim_fit JSON file.
 
     Return:
-        const: [MetSimErosionPlanet.Constants]
+        const: [MetSimErosion.Constants]
 
     """
 
-    const_loaded, _ = loadConstants(json_path)
-
-    const = MetSimErosionPlanet.Constants()
-    const.__dict__.update(const_loaded.__dict__)
+    const, _ = loadConstants(json_path)
     const.dens_co = np.array(const.dens_co, dtype=np.float64)
 
     # Erosion onset is height-triggered in the engine - a dynamic pressure version is not implemented yet
@@ -591,32 +590,6 @@ def loadFitConstants(json_path):
         for frag_entry in const.fragmentation_entries:
             if frag_entry.upward_only:
                 raise NotImplementedError("Upward-only fragmentation entries (Earth grazers) are not supported")
-
-    return const
-
-
-def loadPlanetConstants(json_path):
-    """ Load the constants of a planet run saved by runPlanetEntry (*_sim_fit_dyn_pressure.json), with the triggers
-    of the fragmentation entries, which GUI.loadConstants does not keep (it keeps the arguments of
-    FragmentationEntry only).
-
-    Arguments:
-        json_path: [str] Path to the saved constants.
-
-    Return:
-        const: [MetSimErosionPlanet.Constants]
-
-    """
-
-    const = loadFitConstants(json_path)
-
-    with open(json_path) as f:
-        entries_json = json.load(f).get('fragmentation_entries', [])
-
-    for frag_entry, entry_json in zip(const.fragmentation_entries, entries_json):
-        for attr in ('trigger_quantity', 'trigger_value', 'trigger_dyn_pressure'):
-            if attr in entry_json:
-                setattr(frag_entry, attr, entry_json[attr])
 
     return const
 
@@ -653,11 +626,11 @@ def entriesAfterDynPressurePeak(results):
 
 
 def runSim(const):
-    """ Run MetSimErosionPlanet on a copy of the constants and return the SimulationResults. The constants used in
-    the run (with the fragmentation outputs and the terminated fragments) are in results.const. """
+    """ Run MetSimErosion on a copy of the constants and return the SimulationResults. The constants used in the
+    run (with the fragmentation outputs and the records of the run) are in results.const. """
 
     const = copy.deepcopy(const)
-    frag_main, results_list, wake_results = MetSimErosionPlanet.runSimulation(const, compute_wake=False)
+    frag_main, results_list, wake_results = MetSimErosion.runSimulation(const, compute_wake=False)
 
     with np.errstate(divide='ignore', invalid='ignore'):
         results = SimulationResults(const, frag_main, results_list, wake_results)
@@ -665,7 +638,8 @@ def runSim(const):
     return results
 
 
-# Quantities of the main fragment that can trigger the fragmentation entries (see MetSimErosionPlanet)
+# Quantities of the main fragment that can trigger the fragmentation entries (see
+#   MetSimErosion.applyFragmentationEntries)
 TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area', 'density')
 
 
@@ -697,7 +671,7 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
             atmosphere density.
 
     Return:
-        const: [MetSimErosionPlanet.Constants]
+        const: [MetSimErosion.Constants]
 
     """
 
@@ -719,8 +693,12 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     const.r_earth = planet['radius']
     const.G0 = planet['g0']
     const.h_kill = h_kill
-    const.record_heights = None if record_heights is None else list(record_heights)
+    const.record_heights = None if record_heights is None else [float(ht) for ht in record_heights]
     const.record_min_mass = 1e-4
+
+    # Record the fragments which reach the ground or stop ablating, and stop those which leave the atmosphere
+    const.record_terminated = True
+    const.kill_escaped = True
 
     # Clear the outputs of the Earth fit
     for attr in ('erosion_beg_vel', 'erosion_beg_mass', 'erosion_beg_dyn_press', 'mass_at_erosion_change',
@@ -737,19 +715,43 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     for frag_entry, frag_entry_earth in zip(const.fragmentation_entries,
         results_earth.const.fragmentation_entries):
 
-        value = getattr(frag_entry_earth, trigger) if frag_entry_earth.done else np.inf
-
-        if trigger == 'dyn_pressure':
-            frag_entry.trigger_dyn_pressure = value
-            frag_entry.trigger_quantity = None
-        else:
-            frag_entry.trigger_dyn_pressure = None
-            frag_entry.trigger_quantity = trigger
-            frag_entry.trigger_value = value
+        frag_entry.trigger_quantity = trigger
+        frag_entry.trigger_value = float(getattr(frag_entry_earth, trigger)) if frag_entry_earth.done else math.inf
 
         frag_entry.fragments = []
 
     return const
+
+
+def saveRunConstants(const, dir_path, file_name):
+    """ Save the constants of a run to JSON (GUI.saveConstants), with all its arrays as lists. """
+
+    const = copy.deepcopy(const)
+    for key, value in const.__dict__.items():
+        if isinstance(value, np.ndarray):
+            setattr(const, key, value.tolist())
+
+    saveConstants(const, dir_path, file_name)
+
+
+def reloadedConstants(const):
+    """ The constants of a run after saving them to JSON and loading them back with GUI.loadConstants. """
+
+    dir_path = tempfile.mkdtemp()
+    try:
+        saveRunConstants(const, dir_path, 'constants.json')
+        return loadFitConstants(os.path.join(dir_path, 'constants.json'))
+
+    finally:
+        shutil.rmtree(dir_path)
+
+
+def sameRun(results_a, results_b):
+    """ True if two runs have identical light curves, leading-fragment heights and main-fragment masses. """
+
+    return bool(np.array_equal(results_a.abs_magnitude, results_b.abs_magnitude)
+        and np.array_equal(results_a.leading_frag_height_arr, results_b.leading_frag_height_arr, equal_nan=True)
+        and np.array_equal(results_a.main_mass_arr, results_b.main_mass_arr, equal_nan=True))
 
 
 def heightEquivalentConstants(results_planet):
@@ -764,11 +766,9 @@ def heightEquivalentConstants(results_planet):
     for frag_entry in const.fragmentation_entries:
         if frag_entry.done:
             frag_entry.height = frag_entry.fragmentation_height + 0.001
-            frag_entry.trigger_dyn_pressure = None
             frag_entry.trigger_quantity = None
+            frag_entry.trigger_value = None
             frag_entry.fragments = []
-
-            # The reference engine does not reset this flag at the start of a run
             frag_entry.done = False
 
             frag_entries.append(frag_entry)
@@ -1349,6 +1349,10 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
     ### Earth ###
 
     const_earth = loadFitConstants(json_path)
+
+    # Record the fragments which stop ablating, for the fate of the mass and the energy on Earth (the record does
+    #   not change the run)
+    const_earth.record_terminated = True
     results_earth = runSim(const_earth)
 
     # The dynamic pressures stored in the fit must be reproduced by the run (loadConstants drops the output
@@ -1408,7 +1412,7 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
 
     # Start height with the density of the Earth start height, in the atmosphere of the Earth run (the density
     #   table of the fit if it has one, otherwise its polynomial)
-    rho_start = MetSimErosionPlanet.atmDensity(const_earth.h_init, const_earth)
+    rho_start = MetSimErosion.atmDensity(const_earth.h_init, const_earth)
     h_init = heightForDensity(ht_tab, rho_tab, rho_start)
 
     dens_co, atm_fit = fitDensityPoly(ht_tab, rho_tab, h_init)
@@ -1422,7 +1426,7 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
     def _vEntry(v_inf):
         return entrySpeed(v_inf, planet['gm'], planet['radius'], h_init)
 
-    zenith_angle = float(MetSimErosionPlanet.zenithAngleAtSimulationBegin(h_init, traj.rbeg_ele, orbit.zc,
+    zenith_angle = float(MetSimErosion.zenithAngleAtSimulationBegin(h_init, traj.rbeg_ele, orbit.zc,
         planet['radius']))
 
     kinematics = {
@@ -1461,7 +1465,7 @@ def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True, trigge
         trigger: [str] Trigger quantity of the fragmentation entries (see TRIGGERS).
 
     Return:
-        const: [MetSimErosionPlanet.Constants]
+        const: [MetSimErosion.Constants]
 
     """
 
@@ -1543,29 +1547,13 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
             const_env.v_init = _vEntry(v_inf)
             envelope_runs.append(('{:s} ({:.1f} km/s)'.format(label, const_env.v_init/1000), runSim(const_env)))
 
-    # The height-equivalent standard MetSim constants must reproduce the nominal run exactly with the planetary
-    #   engine in height mode. MetSimErosion, which the MetSim GUI runs, takes the density table but always the
-    #   Earth gravity, so the difference to it is measured
+    # The constants of the run, saved to JSON and loaded back with GUI.loadConstants, must reproduce it exactly,
+    #   and so must the height-equivalent constants (every entry at the height at which it was performed), which
+    #   versions of MetSim without the triggers can run. NOTE: the MetSim GUI itself, when it opens constants with
+    #   a trajectory, refits the atmosphere from MSIS and converts them to the ground of the Earth trajectory
+    reload_identical = sameRun(runSim(reloadedConstants(const_planet)), results_planet)
     const_equiv = heightEquivalentConstants(results_planet)
-    results_equiv = runSim(const_equiv)
-    equiv_identical = bool(np.array_equal(results_equiv.abs_magnitude, results_planet.abs_magnitude)
-        and np.array_equal(results_equiv.leading_frag_height_arr, results_planet.leading_frag_height_arr,
-            equal_nan=True))
-
-    _, results_list_ref, _ = MetSimErosion.runSimulation(copy.deepcopy(const_equiv))
-    results_list_ref = np.array(results_list_ref, dtype=np.float64)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        mag_ref = -2.5*np.log10(results_list_ref[:, 1]/const_equiv.P_0m)
-    n_common = min(len(mag_ref), len(results_planet.abs_magnitude))
-    finite = np.isfinite(mag_ref[:n_common]) & np.isfinite(results_planet.abs_magnitude[:n_common])
-    dmag = np.abs(mag_ref[:n_common][finite] - results_planet.abs_magnitude[:n_common][finite])
-    ref_engine_max_dmag = float(np.max(dmag))
-
-    # The largest difference is at the end, where the light curve falls steeply and the runs end a few steps apart:
-    #   the typical difference is taken over the steps brighter than the end threshold
-    luminous = results_planet.abs_magnitude[:n_common][finite] <= mag_end
-    ref_engine_dmag_luminous = [float(q) for q in np.percentile(dmag[luminous], [50, 95])] if np.any(luminous) \
-        else [None, None]
+    equiv_identical = sameRun(runSim(const_equiv), results_planet)
 
     ### ###
 
@@ -1594,9 +1582,8 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
                 for entry in results_poly.const.fragmentation_entries],
             },
         'kinematics': kinematics,
+        'saved_constants_reproduce_run': reload_identical,
         'height_equivalent_constants_reproduce_run': equiv_identical,
-        'height_equivalent_reference_engine_max_dmag': ref_engine_max_dmag,
-        'height_equivalent_reference_engine_dmag_luminous_p50_p95': ref_engine_dmag_luminous,
         'earth': runSummary(results_earth, mag_beg, mag_end),
         'planet_nominal': runSummary(results_planet, mag_beg, mag_end),
         'planet_envelope': {label: runSummary(res, mag_beg, mag_end) for label, res in envelope_runs},
@@ -1618,20 +1605,9 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
         results_planet.writeCSV(output_dir, '{:s}_{:s}_metsim_results.csv'.format(base_name,
             planet_name.lower()))
 
-    # Planet constants: with the dynamic pressure triggers, and the height-equivalent version for the MetSim GUI
-    const_out = copy.deepcopy(const_planet)
-    for frag_entry in const_out.fragmentation_entries:
-        if not np.isfinite(frag_entry.trigger_dyn_pressure):
-            frag_entry.trigger_dyn_pressure = None
-
-    for const_save, suffix in ((const_out, 'dyn_pressure'), (copy.deepcopy(const_equiv), 'height_equivalent')):
-
-        # saveConstants only converts dens_co, other arrays (e.g. wake_psf_weights) must be lists as well
-        for key, value in const_save.__dict__.items():
-            if isinstance(value, np.ndarray):
-                setattr(const_save, key, value.tolist())
-
-        saveConstants(const_save, output_dir, '{:s}_{:s}_sim_fit_{:s}.json'.format(base_name,
+    # Planet constants: with the triggers (loadable in the MetSim GUI), and the height-equivalent version
+    for const_save, suffix in ((const_planet, 'dyn_pressure'), (const_equiv, 'height_equivalent')):
+        saveRunConstants(const_save, output_dir, '{:s}_{:s}_sim_fit_{:s}.json'.format(base_name,
             planet_name.lower(), suffix))
 
     plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_beg, mag_end, traj, planet_name,
@@ -1694,13 +1670,9 @@ def printSummary(summary):
             *kin['v_inf_envelope_kms'], *kin['envelope_r_au']))
     print("  Start {:.2f} km, v_entry nominal {:.3f} km/s (envelope {:.2f}-{:.2f}), zenith {:.2f} deg".format(
         kin['h_init_km'], kin['v_entry_nominal_kms'], *kin['v_entry_envelope_kms'], kin['zenith_angle_deg']))
-    print("  Height-equivalent MetSim constants reproduce the run exactly: {}; in the MetSim GUI (reference "
-        "engine: the same density table, Earth gravity) |dM| = {:s} (median) / {:s} (95%) mag while brighter "
-        "than the end threshold, {:.2f} mag at most (at the end)".format(
-        summary['height_equivalent_constants_reproduce_run'],
-        *['-' if q is None else '{:.2f}'.format(q)
-            for q in summary['height_equivalent_reference_engine_dmag_luminous_p50_p95']],
-        summary['height_equivalent_reference_engine_max_dmag']))
+    print("  The saved constants, loaded back with GUI.loadConstants, reproduce the run exactly: {}; the "
+        "height-equivalent constants too: {}".format(summary['saved_constants_reproduce_run'],
+        summary['height_equivalent_constants_reproduce_run']))
 
     print()
     print("FRAGMENTATION (Earth -> {:s} nominal)".format(planet))

@@ -8,7 +8,7 @@ cimport cython
 
 import numpy as np
 cimport numpy as np
-from libc.math cimport sqrt, M_PI, M_PI_2, atan2, tanh, log, exp, log10, cos, sin, pow
+from libc.math cimport sqrt, M_PI, M_PI_2, atan2, tanh, log, exp, log10, cos, sin, pow, floor
 
 
 # Define cython types for numpy arrays
@@ -1461,12 +1461,40 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
     cdef bint disruption_on = const_obj.disruption_on
     cdef bint fragmentation_on = const_obj.fragmentation_on
     cdef bint show_individual_lcs = const_obj.fragmentation_show_individual_lcs
-    cdef double G0 = hooks.G0
+    cdef double shape_factor = const_obj.shape_factor
     cdef object dens_co_poly = const_obj.dens_co
 
+    # Surface gravity of the simulated planet (that of the hooks for constants made before it was an option)
+    cdef double G0 = getattr(const_obj, 'G0', hooks.G0)
+
     # Distance of the beginning from the centre of the Earth times the cosine of the zenith angle, from which
-    #   the local zenith angle of the path is computed
+    #   the local zenith angle of the path is computed, which is also the length along the path of its perigee
     cdef double r_cos_zc = (h_init + r_earth)*cos(zenith_angle)
+
+    # Paths leaving the atmosphere, and the records of the run (see Constants)
+    cdef bint kill_escaped = getattr(const_obj, 'kill_escaped', False)
+    cdef bint record_terminated = getattr(const_obj, 'record_terminated', False)
+    cdef object record_heights_obj = getattr(const_obj, 'record_heights', None)
+    cdef bint record_crossings = (record_heights_obj is not None) and (len(record_heights_obj) > 0)
+    cdef double record_min_mass = getattr(const_obj, 'record_min_mass', 0.0)
+    cdef object deposition_grid = getattr(const_obj, 'deposition_grid', None)
+    cdef bint record_deposition = deposition_grid is not None
+    cdef double[::1] record_heights
+    cdef double[:, ::1] deposition
+    cdef double deposition_bin = 0.0
+    cdef Py_ssize_t deposition_k_first = 0
+    cdef Py_ssize_t k_bin, j
+    cdef double h_start, length_start, energy_area_step, mass_family, mass_ablated, mass_dropped
+    cdef bint escaped
+    cdef str kill_reason
+
+    if record_crossings:
+        record_heights = np.ascontiguousarray(record_heights_obj, dtype=np.float64)
+
+    if record_deposition:
+        deposition_k_first = deposition_grid[0]
+        deposition = deposition_grid[1]
+        deposition_bin = const_obj.deposition_bin
 
     # Snapshot which fragments were active at the start of this tick, before any of them can be killed below,
     #   for the leading fragment, so a fragment that dies partway through this tick still counts with its
@@ -1504,9 +1532,12 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
         else:
             erosion_coeff = 0.0
 
-        # Keep the mass and the speed at the beginning of the step for the luminous efficiency
+        # Keep the mass and the speed at the beginning of the step for the luminous efficiency, and the height and
+        #   the length for the records
         m_start = frag.m
         v_start = frag.v
+        h_start = frag.h
+        length_start = frag.length
 
         # Take the fraction of the mass loss which is ablated, the rest is eroded
         if (frag.sigma + erosion_coeff) > 0:
@@ -1599,6 +1630,30 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
             + wmplPyPow(frag.length, 2.0)) - r_earth
         frag.h -= frag.h_grav_drop_total
 
+        # Record the state of the fragment at the recorded heights it crossed in the step
+        if record_crossings and (m_start >= record_min_mass):
+            for j in range(record_heights.shape[0]):
+                if (h_start > record_heights[j]) and (record_heights[j] >= frag.h):
+                    hooks.recordHeightCrossing(const_obj, frag, record_heights[j], h_start, v_start, m_start, \
+                        length_start)
+
+        # Record the mass ablated in the step and the kinetic energy lost, in the height bin of the middle of the
+        #   step: the energy is that of the fragment with the grains in its erosion bins, of which the ablated mass
+        #   leaves at the speed at the beginning of the step, and everything else (the fragment, its bins and the
+        #   grains it releases in the step) goes on at the speed after the step
+        if record_deposition:
+
+            mass_family = frag.n_grains_double*m_start
+            if frag.erosion_bin_counts is not None:
+                mass_family += hooks.erosionBinMass(frag)
+
+            mass_ablated = -mass_loss_ablation*frag.n_grains_double
+
+            k_bin = <Py_ssize_t>floor(0.5*(h_start + frag.h)/deposition_bin) - deposition_k_first
+            k_bin = min(max(k_bin, 0), deposition.shape[1] - 1)
+            deposition[0, k_bin] += mass_ablated
+            deposition[1, k_bin] += 0.5*(mass_family*v_start*v_start - (mass_family - mass_ablated)*frag.v*frag.v)
+
         # Take the luminous efficiency in the middle of the step, used to weight the efficiencies of the
         #   fragments in the output
         tau = luminousEfficiency(lum_eff_type, lum_eff, (v_start + frag.v)/2, (m_start + frag.m)/2)
@@ -1639,6 +1694,15 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
             main_vel = frag.v
             main_dyn_press = dyn_press
 
+            # Add the aerodynamic energy received by the main fragment in the step (Lambda = 1), per unit
+            #   cross-section and per unit mass, with the density, the speed and the mass at the beginning of the
+            #   step, which can trigger the fragmentation entries
+            energy_area_step = 0.5*rho_atm*wmplPyPow(v_start, 3.0)*dt
+            const_obj.main_energy_per_area = getattr(const_obj, 'main_energy_per_area', 0.0) + energy_area_step
+            if m_start > 0:
+                const_obj.main_energy_per_mass = getattr(const_obj, 'main_energy_per_mass', 0.0) \
+                    + energy_area_step*shape_factor*wmplPyPow(frag.rho, -2/3.0)*wmplPyPow(m_start, -1/3.0)
+
         # Keep track of the brightest fragment (checked before the kill check below, so that a fragment
         #   counts also on the step on which it dies)
         if frag.lum > brightest_lum:
@@ -1647,21 +1711,61 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
             brightest_length = frag.length
             brightest_vel = frag.v
 
+        # A fragment of a grazing path which climbed back above the start height after the perigee of the path
+        #   has left the atmosphere
+        escaped = kill_escaped and (frag.length > r_cos_zc) and (frag.h > h_init)
+
         # If the fragment is done, stop ablating
         if (frag.m <= m_kill) or (frag.v < v_kill) or (frag.h < h_kill) or (frag.lum < 0) \
-            or ((len_kill > 0) and (frag.length > len_kill)):
+            or ((len_kill > 0) and (frag.length > len_kill)) or escaped:
 
             # Grains released at the speed and the height of a fragment which is too slow, too low or too far
             #   would be killed in their first step, which they would take outside of the range of the
             #   luminous efficiency, so they are released only by a fragment which has run out of mass
             release_grains = (frag.v >= v_kill) and (frag.h >= h_kill) \
-                and not ((len_kill > 0) and (frag.length > len_kill))
+                and not ((len_kill > 0) and (frag.length > len_kill)) and (not escaped)
 
             # Release the mass eroded in this step, as the grains are made below only for living fragments
             if release_grains and frag.erosion_enabled and (abs(mass_loss_erosion) > 0):
                 grain_children = hooks.erodeIntoGrains(const_obj, frag, abs(mass_loss_erosion))
                 const_obj.n_active += len(grain_children)
                 frag_children_all += grain_children
+
+            # Record the fragment and what ends with it (see Constants): a fragment which does not release its
+            #   grains drops those of its erosion bins and the mass it eroded in this step
+            if record_terminated or record_deposition:
+
+                mass_dropped = 0.0
+                if not release_grains:
+                    mass_dropped = abs(mass_loss_erosion)*frag.n_grains_double
+                    if frag.erosion_bin_counts is not None:
+                        mass_dropped += hooks.erosionBinMass(frag)
+
+                # A fragment stopped with mass left, with the grains which end with it
+                if frag.m > m_kill:
+
+                    if record_terminated:
+
+                        if frag.v < v_kill:
+                            kill_reason = 'v_kill'
+                        elif frag.h < h_kill:
+                            kill_reason = 'h_kill'
+                        elif escaped:
+                            kill_reason = 'escaped'
+                        elif frag.lum < 0:
+                            kill_reason = 'lum'
+                        else:
+                            kill_reason = 'len_kill'
+
+                        hooks.recordTerminatedFragment(const_obj, frag, kill_reason, const_obj.total_time + dt, \
+                            mass_dropped)
+
+                # The grains dropped by a fragment which ran out of mass, in a step in which the speed of the
+                #   vanishing remnant fell below v_kill, would ablate where it ended
+                elif record_deposition and (mass_dropped > 0):
+                    k_bin = <Py_ssize_t>floor(0.5*(h_start + frag.h)/deposition_bin) - deposition_k_first
+                    k_bin = min(max(k_bin, 0), deposition.shape[1] - 1)
+                    deposition[0, k_bin] += mass_dropped
 
             # Deactivate the fragment, which releases the grains in its mass bins
             frag_children_all += hooks.killFragment(const_obj, frag, release_grains=release_grains)

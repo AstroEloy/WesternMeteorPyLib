@@ -1,39 +1,46 @@
-""" Tests for MetSimErosionPlanet, the planetary layer of the MetSimErosion engine.
+""" Tests of the options of MetSimErosion for simulating a meteoroid on another planet (e.g. Mars): the gravity of
+the planet, the fragmentation entries triggered by the dynamic pressure, the received energy or the density, the
+fragments leaving the atmosphere, and the records of the fragments reaching the ground, of the crossings of the
+ground elevations and of the deposition of mass and energy.
 
 Uses one synthetic fireball with A/EF/EF/D/F complex fragmentation entries (no erosion, no disruption, like the
 Winchcombe fit), and a variant with erosion and disruption, and checks that:
 
-    - with none of the options of the layer set, the runs are identical to MetSimErosion.runSimulation, also
-      when the height crossings and the deposition are recorded
+    - the records do not change the run, nor does stopping the fragments which leave the atmosphere on a path that
+      does not graze
+    - the gravity, the fragments leaving the atmosphere and the received energy of the loop in Cython are those of
+      the Python reference of the loop (MetSimErosionReference) to the last bit
     - triggering every entry at the dynamic pressure, the received energy per unit area or per unit mass, or the
       atmosphere density it had in the height-triggered run reproduces that run exactly (the entry heights are
       ignored), and an entry whose value is never reached is never performed
-    - the gravity of the loop is const.G0
     - the tabulated atmosphere interpolates log-linearly and reproduces the polynomial it was sampled from
     - the local zenith angle follows the straight path of the heights
     - the recorded height crossings follow the time series of the main fragment
-    - fragments killed with mass left are recorded, and the same Constants object can be run repeatedly
-    - a grazing fragment leaving the atmosphere is stopped
-    - the deposited mass and energy and what the terminated fragments carry add up to the initial mass and
-      energy (without gravity, which adds energy)
+    - the fragments stopped with mass left are recorded, and the same Constants object can be run repeatedly
+    - the deposited mass and energy and what the terminated fragments carry add up to the initial mass and energy
     - the received energy matches the analytic integral
+    - the constants of a planet run go through a JSON file (GUI.saveConstants, loadConstants) and reproduce the run
 
 Run under pytest, or directly:
 
-    python -m wmpl.MetSim.Tests.test_MetSimErosionPlanet
+    python -m wmpl.MetSim.Tests.test_MetSimPlanet
 """
 
 from __future__ import print_function, division, absolute_import
 
+import contextlib
 import copy
+import io
 import math
-import sys
+import os
+import shutil
+import tempfile
 
 import numpy as np
 
 import wmpl.MetSim.MetSimErosion as MetSimErosion
-import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
-from wmpl.MetSim.GUI import FragmentationEntry
+import wmpl.MetSim.Tests.MetSimErosionReference as MetSimErosionReference
+from wmpl.MetSim.GUI import FragmentationEntry, loadConstants, saveConstants
 from wmpl.MetSim.MetSimErosionCyTools import atmDensityPoly
 from wmpl.Utils.AtmosphereDensity import fitAtmPoly
 from wmpl.Utils.TrajConversions import date2JD
@@ -44,12 +51,13 @@ H_INIT = 180000.0
 DENS_CO = fitAtmPoly(np.radians(45.3), np.radians(18.1), 15000, H_INIT, date2JD(2020, 4, 20, 16, 15, 0))
 
 # Columns of the rows of the results list of runSimulation()
-COL_MAIN_MASS = 16
 COL_MAIN_HEIGHT = 17
 COL_MAIN_VEL = 19
 COL_MAIN_DYN_PRESS = 20
 
-TRIGGER_QUANTITIES = ('dyn_pressure', 'energy_per_area', 'energy_per_mass', 'density')
+# Gravity of Mars (m/s^2)
+G_MARS = 3.71
+
 
 
 def _makeEntries():
@@ -65,11 +73,11 @@ def _makeEntries():
         ]
 
 
-def _makeConstants(engine=MetSimErosionPlanet, erosion=False):
+def _makeConstants(erosion=False):
     """ A 1 kg, 15 km/s fireball with complex fragmentation, optionally eroding from 100 km and disrupting at
     200 kPa. """
 
-    const = engine.Constants()
+    const = MetSimErosion.Constants()
 
     const.dt = 0.01
     const.h_init = H_INIT
@@ -105,37 +113,93 @@ def _makeConstants(engine=MetSimErosionPlanet, erosion=False):
     return const
 
 
-def _run(const, engine=MetSimErosionPlanet):
-    frag_main, results_list, _ = engine.runSimulation(const, compute_wake=False)
+def _recordAll(const, deposition_bin=1000.0):
+    """ Switch on all records of the run. """
+
+    const.record_terminated = True
+    const.record_heights = [70000.0, 45000.0, 30000.0]
+    const.deposition_bin = deposition_bin
+
+    return const
+
+
+def _run(const, module=MetSimErosion):
+    """ Run the simulation of the module (MetSimErosion or its Python reference) on the constants. """
+
+    # Silence the printout of a disruption
+    with contextlib.redirect_stdout(io.StringIO()):
+        frag_main, results_list, _ = module.runSimulation(const, compute_wake=False)
+
     return frag_main, np.array(results_list, dtype=np.float64)
 
 
-def test_identical_to_reference_engine():
-    """ With none of the options of the layer, also when recording the height crossings and the deposition, a run
-    must be identical to MetSimErosion's, with and without erosion and disruption. """
+
+def test_records_do_not_change_the_run():
+    """ Recording the terminated fragments, the height crossings and the deposition, and stopping the fragments
+    which leave the atmosphere (none on this path), must not change the run, with and without erosion and
+    disruption. """
 
     for erosion in (False, True):
 
-        const_ref = _makeConstants(MetSimErosion, erosion=erosion)
-        _, results_ref = _run(const_ref, MetSimErosion)
+        const_plain = _makeConstants(erosion=erosion)
+        _, results_plain = _run(const_plain)
 
-        _, results = _run(_makeConstants(erosion=erosion))
+        const = _recordAll(_makeConstants(erosion=erosion))
+        const.kill_escaped = True
+        _, results = _run(const)
 
-        const_rec = _makeConstants(erosion=erosion)
-        const_rec.record_heights = [70000.0, 45000.0, 30000.0]
-        const_rec.deposition_bin = 1000.0
-        _, results_rec = _run(const_rec)
+        np.testing.assert_array_equal(results, results_plain)
 
-        assert results.shape == results_ref.shape
-        np.testing.assert_array_equal(results, results_ref)
-        np.testing.assert_array_equal(results_rec, results_ref)
+        for entry, entry_plain in zip(const.fragmentation_entries, const_plain.fragmentation_entries):
+            assert entry.time == entry_plain.time
+            assert entry.dyn_pressure == entry_plain.dyn_pressure
 
-        for entry, entry_ref in zip(const_rec.fragmentation_entries, const_ref.fragmentation_entries):
-            assert entry.done == entry_ref.done
-            assert entry.time == entry_ref.time
-            assert entry.dyn_pressure == entry_ref.dyn_pressure
+        assert len(const.terminated_fragments) > 0 and len(const.height_crossings) > 0
+        assert len(const.deposition_mass) > 0
 
-    assert const_ref.disruption_height is not None, "The erosion variant must disrupt"
+    assert const_plain.disruption_height is not None, "The erosion variant must disrupt"
+
+
+def test_planet_physics_is_the_reference_loop():
+    """ The gravity of the planet, the fragments leaving the atmosphere and the received energy in the Cython loop
+    are those of the Python reference of the loop, to the last bit. """
+
+    # Gravity of Mars, with all fragmentation entries
+    const = _makeConstants()
+    const.G0 = G_MARS
+    const_ref = copy.deepcopy(const)
+    _, results = _run(const)
+    _, results_ref = _run(const_ref, MetSimErosionReference)
+
+    np.testing.assert_array_equal(results, results_ref)
+    assert const.main_energy_per_area == const_ref.main_energy_per_area
+    assert const.main_energy_per_mass == const_ref.main_energy_per_mass
+
+    # A grazing path which leaves the atmosphere
+    const = _makeConstants()
+    const.fragmentation_on = False
+    const.fragmentation_entries = []
+    const.G0 = 0.0
+    const.kill_escaped = True
+    const.zenith_angle = math.asin((const.r_earth + 70e3)/(const.r_earth + const.h_init))
+    const_ref = copy.deepcopy(const)
+    _, results = _run(const)
+    _, results_ref = _run(const_ref, MetSimErosionReference)
+
+    np.testing.assert_array_equal(results, results_ref)
+
+
+def test_gravity_from_constants():
+    """ The gravity of the run is const.G0: the drop across the path scales with it. """
+
+    frag_main_earth, _ = _run(_makeConstants())
+
+    const = _makeConstants()
+    const.G0 = G_MARS
+    frag_main_mars, _ = _run(const)
+
+    ratio = frag_main_mars.h_grav_drop_total/frag_main_earth.h_grav_drop_total
+    assert abs(ratio/(G_MARS/MetSimErosion.G0) - 1) < 0.05
 
 
 def test_dyn_pressure_trigger_reproduces_height_trigger():
@@ -155,7 +219,8 @@ def test_dyn_pressure_trigger_reproduces_height_trigger():
 
     const_pd = _makeConstants()
     for entry, entry_ht in zip(const_pd.fragmentation_entries, const_ht.fragmentation_entries):
-        entry.trigger_dyn_pressure = entry_ht.dyn_pressure
+        entry.trigger_quantity = 'dyn_pressure'
+        entry.trigger_value = entry_ht.dyn_pressure
 
         # A height that would fire on the very first step if it were used
         entry.height = 1e7
@@ -172,29 +237,27 @@ def test_dyn_pressure_trigger_reproduces_height_trigger():
         assert entry.height == 1e7
 
 
-def test_unreached_dyn_pressure_never_fires():
-    """ An entry whose dynamic pressure exceeds anything the main fragment experiences must never be
-    performed - not forced at the dynamic pressure maximum. """
+def test_unreached_trigger_never_fires():
+    """ An entry whose dynamic pressure exceeds anything the main fragment experiences must never be performed -
+    not forced at the dynamic pressure maximum - and keeps no output of a previous run. """
 
     const_ht = _makeConstants()
     frag_main_ht, results_ht = _run(const_ht)
     max_dyn_press = np.nanmax(results_ht[:, COL_MAIN_DYN_PRESS])
 
-    const_pd = _makeConstants()
+    # The last entry (F, 3 x 25% of the main mass) can never be reached; the constants were run once before
+    const_pd = copy.deepcopy(const_ht)
     for entry, entry_ht in zip(const_pd.fragmentation_entries, const_ht.fragmentation_entries):
-        entry.trigger_dyn_pressure = entry_ht.dyn_pressure
-
-    # The last entry (F, 3 x 25% of the main mass) can never be reached
-    const_pd.fragmentation_entries[-1].trigger_dyn_pressure = 2*max_dyn_press
+        entry.trigger_quantity = 'dyn_pressure'
+        entry.trigger_value = entry_ht.dyn_pressure
+    const_pd.fragmentation_entries[-1].trigger_value = 2*max_dyn_press
 
     frag_main_pd, _ = _run(const_pd)
 
     unreached = const_pd.fragmentation_entries[-1]
     assert not unreached.done
-    assert unreached.time is None
-    assert unreached.dyn_pressure is None
-    assert unreached.fragmentation_height is None
-    assert unreached.mass is None
+    for name in ('time', 'dyn_pressure', 'velocity', 'fragmentation_height', 'mass', 'energy_per_mass'):
+        assert getattr(unreached, name) is None, name
     assert len(unreached.fragments) == 0
 
     # The entries before it fire exactly as in the height-triggered run
@@ -214,12 +277,17 @@ def test_any_trigger_quantity_reproduces_height_trigger():
     _, results_ht = _run(const_ht)
 
     # The recorded quantities grow from one entry to the next, as they should
-    for quantity in TRIGGER_QUANTITIES:
+    for quantity in MetSimErosion.TRIGGER_QUANTITIES:
         values = [getattr(entry, quantity) for entry in const_ht.fragmentation_entries]
         assert all(v is not None and v > 0 for v in values)
         assert all(b >= a for a, b in zip(values, values[1:])), quantity
 
-    for quantity in TRIGGER_QUANTITIES:
+    # The recorded density is the one of the atmosphere at the main fragment (at the beginning of the step, about
+    #   100 m above the height after it)
+    for entry in const_ht.fragmentation_entries:
+        assert abs(entry.density/MetSimErosion.atmDensity(entry.fragmentation_height, const_ht) - 1) < 0.1
+
+    for quantity in MetSimErosion.TRIGGER_QUANTITIES:
 
         const_q = _makeConstants()
         for entry, entry_ht in zip(const_q.fragmentation_entries, const_ht.fragmentation_entries):
@@ -235,32 +303,6 @@ def test_any_trigger_quantity_reproduces_height_trigger():
             assert entry.energy_per_mass == entry_ht.energy_per_mass
 
 
-def test_gravity_from_constants():
-    """ The loop must take the gravity from const.G0: a run with the Mars gravity must be identical to a
-    MetSimErosion run with its module gravity set to the same value. """
-
-    module = sys.modules[MetSimErosion.__name__]
-    g_earth = module.G0
-
-    const_mars_g = _makeConstants()
-    const_mars_g.G0 = 3.71
-    frag_main_mars_g, results_mars_g = _run(const_mars_g)
-
-    try:
-        module.G0 = 3.71
-        frag_main_ref, results_ref = _run(_makeConstants(MetSimErosion), MetSimErosion)
-
-    finally:
-        module.G0 = g_earth
-
-    np.testing.assert_array_equal(results_mars_g, results_ref)
-
-    # The drop is smaller than with the Earth gravity, close to the ratio of the gravities
-    frag_main_earth, _ = _run(_makeConstants())
-    ratio = frag_main_mars_g.h_grav_drop_total/frag_main_earth.h_grav_drop_total
-    assert abs(ratio/(3.71/g_earth) - 1) < 0.05
-
-
 def test_atm_density_table_exponential():
     """ Log-linear interpolation is exact for an exponential atmosphere, also when extrapolating. """
 
@@ -272,7 +314,7 @@ def test_atm_density_table_exponential():
     const.atm_table_log10_rho = [math.log10(rho_0*math.exp(-h/scale_ht)) for h in const.atm_table_ht]
 
     for ht in (-500.0, 0.0, 2500.0, 7300.0, 19999.0, 30000.0):
-        rho = MetSimErosionPlanet.atmDensity(ht, const)
+        rho = MetSimErosion.atmDensity(ht, const)
         assert abs(rho/(rho_0*math.exp(-ht/scale_ht)) - 1) < 1e-12
 
 
@@ -280,6 +322,7 @@ def test_atm_table_matches_polynomial():
     """ A fine table sampled from the density polynomial must reproduce the polynomial run closely. """
 
     const_poly = _makeConstants()
+    const_poly.atm_density_model = 'polynomial'
     _, results_poly = _run(const_poly)
 
     const_table = _makeConstants()
@@ -308,35 +351,32 @@ def test_local_zenith_angle_follows_the_straight_line():
     const.r_earth = 3389.5e3
     const.zenith_angle = math.radians(80)
 
-    assert abs(MetSimErosionPlanet.localZenithAngle(const, 0.0) - const.zenith_angle) < 1e-12
+    assert abs(MetSimErosion.localZenithAngle(const, 0.0) - const.zenith_angle) < 1e-12
 
     for length in (50e3, 200e3, 400e3, 900e3):
-        ht = MetSimErosionPlanet.heightCurvature(const.h_init, const.zenith_angle, length, const.r_earth)
-        zenith = MetSimErosionPlanet.localZenithAngle(const, length)
+        ht = MetSimErosion.heightCurvature(const.h_init, const.zenith_angle, length, const.r_earth)
+        zenith = MetSimErosion.localZenithAngle(const, length)
         assert abs((const.r_earth + ht)*math.sin(zenith)
             - (const.r_earth + const.h_init)*math.sin(const.zenith_angle)) < 1e-6
 
     # The perigee of this grazing line is at L = (R + h0)*cos(z0) ~ 619 km: descending before, ascending after
-    assert abs(MetSimErosionPlanet.perigeeLength(const)
-        - (const.r_earth + const.h_init)*math.cos(const.zenith_angle)) < 1e-9
-    assert MetSimErosionPlanet.localZenithAngle(const, 400e3) < math.pi/2
-    assert MetSimErosionPlanet.localZenithAngle(const, 900e3) > math.pi/2
+    assert MetSimErosion.localZenithAngle(const, 400e3) < math.pi/2
+    assert MetSimErosion.localZenithAngle(const, 900e3) > math.pi/2
 
     # A drop speed of 1% of the speed turns the motion down by atan(0.01)
-    zenith_path = MetSimErosionPlanet.localZenithAngle(const, 200e3)
-    zenith_drop = MetSimErosionPlanet.localZenithAngle(const, 200e3, 4000.0, 40.0)
+    zenith_path = MetSimErosion.localZenithAngle(const, 200e3)
+    zenith_drop = MetSimErosion.localZenithAngle(const, 200e3, 4000.0, 40.0)
     assert abs((zenith_path - zenith_drop) - math.atan(0.01)) < 1e-12
 
 
 def test_height_crossings_follow_the_main_fragment():
     """ The recorded state of the main fragment at a crossing must match its own time series interpolated at the
-    crossing height, and the crossings of a fragment come in time order. """
+    crossing height, the crossings of a fragment come in time order, and other fragments are recorded too. """
 
     _, results_plain = _run(_makeConstants())
 
-    const = _makeConstants()
-
     # A height below the end of the main fragment is never crossed by it
+    const = _makeConstants()
     const.record_heights = [70000.0, 45000.0, 30000.0, 16000.0]
     frag_main, _ = _run(const)
     assert frag_main.h > 16000.0
@@ -356,17 +396,17 @@ def test_height_crossings_follow_the_main_fragment():
     times = [main_crossings[ht]['time'] for ht in sorted(main_crossings, reverse=True)]
     assert times == sorted(times)
 
-    # Fragments other than the main one are recorded too
     assert any(not rec['main'] for rec in const.height_crossings)
 
 
 def test_terminated_fragments_recorded_and_runs_repeatable():
-    """ Fragments killed with mass left are recorded with their final state and kill reason. Running the same
+    """ Fragments stopped with mass left are recorded with their final state and kill reason. Running the same
     Constants object twice gives the same results (entries and records are reset at the start). """
 
     const = _makeConstants()
+    const.record_terminated = True
 
-    # Stop above where the main fragment would end on its own, so it is terminated by h_kill with mass left
+    # Stop above where the main fragment would end on its own, so it is stopped by h_kill with mass left
     const.h_kill = 30000
 
     frag_main, results_first = _run(const)
@@ -396,12 +436,14 @@ def test_terminated_fragments_recorded_and_runs_repeatable():
 
 
 def test_grazing_fragment_leaving_the_atmosphere_is_stopped():
-    """ A grazing fragment whose straight-line path climbs back above the start height is killed and recorded as
-    'escaped', instead of flying on forever. """
+    """ A grazing fragment whose straight-line path climbs back above the start height is stopped and recorded as
+    'escaped', instead of flying on. """
 
     const = _makeConstants()
     const.fragmentation_on = False
     const.fragmentation_entries = []
+    const.kill_escaped = True
+    const.record_terminated = True
 
     # Without gravity, whose drop across the path (27 km over this path) brings it down to where it stops
     const.G0 = 0.0
@@ -415,7 +457,7 @@ def test_grazing_fragment_leaving_the_atmosphere_is_stopped():
     assert len(records) == 1
     assert records[0]['reason'] == 'escaped'
     assert records[0]['height'] > const.h_init
-    assert records[0]['length'] > MetSimErosionPlanet.perigeeLength(const)
+    assert records[0]['length'] > (const.r_earth + const.h_init)*math.cos(const.zenith_angle)
     assert frag_main.v > const.v_kill
 
 
@@ -426,6 +468,7 @@ def _budget(const):
 
     const.h_kill = 30000
     const.G0 = 0.0
+    const.record_terminated = True
     const.deposition_bin = 1000.0
     _run(const)
 
@@ -488,8 +531,8 @@ def test_received_energy_matches_analytic_integral():
     frag_main, _ = _run(const)
 
     lengths = np.linspace(0.0, frag_main.length, 20001)
-    rho = [MetSimErosionPlanet.atmDensity(MetSimErosionPlanet.heightCurvature(const.h_init, const.zenith_angle,
-        length, const.r_earth), const) for length in lengths]
+    rho = [MetSimErosion.atmDensity(MetSimErosion.heightCurvature(const.h_init, const.zenith_angle, length,
+        const.r_earth), const) for length in lengths]
     expected = 0.5*const.v_init**2*np.trapz(rho, lengths)
 
     assert abs(const.main_energy_per_area/expected - 1) < 0.003
@@ -498,14 +541,48 @@ def test_received_energy_matches_analytic_integral():
     assert abs(const.main_energy_per_mass/(const.main_energy_per_area*area_per_mass) - 1) < 1e-6
 
 
+def test_planet_constants_round_trip_through_json():
+    """ The constants of a planet run (gravity, records, triggers, also never reached ones) are kept by a JSON
+    file of GUI.saveConstants loaded with loadConstants, without the records of the run, and reproduce the run. """
+
+    const = _recordAll(_makeConstants())
+    const.G0 = G_MARS
+    const.kill_escaped = True
+    for entry in const.fragmentation_entries:
+        entry.trigger_quantity = 'energy_per_mass'
+        entry.trigger_value = 2e6
+    const.fragmentation_entries[-1].trigger_value = math.inf
+
+    _, results = _run(const)
+    assert len(const.terminated_fragments) > 0
+
+    dir_path = tempfile.mkdtemp()
+    try:
+        saveConstants(const, dir_path, 'planet_run.json')
+        const_loaded, const_json = loadConstants(os.path.join(dir_path, 'planet_run.json'))
+
+    finally:
+        shutil.rmtree(dir_path)
+
+    assert const_json['terminated_fragments'] == [] and const_json['height_crossings'] == []
+    assert const_loaded.G0 == G_MARS and const_loaded.kill_escaped and const_loaded.record_terminated
+    assert [(e.trigger_quantity, e.trigger_value) for e in const_loaded.fragmentation_entries] \
+        == [(e.trigger_quantity, e.trigger_value) for e in const.fragmentation_entries]
+
+    const_loaded.dens_co = np.array(const_loaded.dens_co)
+    _, results_loaded = _run(const_loaded)
+    np.testing.assert_array_equal(results_loaded, results)
+
+
 
 if __name__ == "__main__":
 
-    test_identical_to_reference_engine()
-    test_dyn_pressure_trigger_reproduces_height_trigger()
-    test_unreached_dyn_pressure_never_fires()
-    test_any_trigger_quantity_reproduces_height_trigger()
+    test_records_do_not_change_the_run()
+    test_planet_physics_is_the_reference_loop()
     test_gravity_from_constants()
+    test_dyn_pressure_trigger_reproduces_height_trigger()
+    test_unreached_trigger_never_fires()
+    test_any_trigger_quantity_reproduces_height_trigger()
     test_atm_density_table_exponential()
     test_atm_table_matches_polynomial()
     test_local_zenith_angle_follows_the_straight_line()
@@ -514,5 +591,6 @@ if __name__ == "__main__":
     test_grazing_fragment_leaving_the_atmosphere_is_stopped()
     test_deposition_conserves_mass_and_energy()
     test_received_energy_matches_analytic_integral()
+    test_planet_constants_round_trip_through_json()
 
-    print("All MetSimErosionPlanet tests passed.")
+    print("All MetSimPlanet tests passed.")

@@ -64,7 +64,7 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntry import PLANETS, MU_SUN, AU, setupStudy, planetConstants, buildPlanetConstants, runSim, \
     runSummary, entrySpeed, loadAtmosphereTable, extendAtmosphereDown, heightForDensity
-import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
+import wmpl.MetSim.MetSimErosion as MetSimErosion
 
 
 # Outcomes of the main fragment at a ground elevation
@@ -738,7 +738,7 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
     zenith = np.arcsin(np.sqrt(rng.uniform(0, 1, n)))
     azimuth = rng.uniform(0, 2*np.pi, n)
 
-    rho_start = MetSimErosionPlanet.atmDensity(study.const_earth.h_init, study.const_earth)
+    rho_start = MetSimErosion.atmDensity(study.const_earth.h_init, study.const_earth)
 
     inputs = {key: np.zeros(n) for key in ('ls', 'r_au', 'v_inf_kms', 'h_init_km', 'v_init_kms', 'zenith_deg',
         'zenith_surface_deg', 'local_time_h', 'latitude_deg', 'subradiant_local_time_h', 'subradiant_latitude_deg')}

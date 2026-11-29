@@ -1,6 +1,6 @@
 """ Sensitivity of a PlanetEntry study to what triggers the fragmentation events. Every event of the Earth fit is
 performed on the planet when a quantity of the main fragment reaches the value it had on Earth when the event
-happened. The quantities (see MetSimErosionPlanet):
+happened. The quantities (see MetSimErosion.applyFragmentationEntries):
 
     - dyn_pressure: the dynamic pressure rho_atm*v^2 (the nominal choice). It peaks and then falls as the body
       slows down, so events whose value is above the peak never happen;
@@ -41,7 +41,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
+import wmpl.MetSim.MetSimErosion as MetSimErosion
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed
 
 # Triggers compared
@@ -76,7 +76,7 @@ def receivedEnergy(results):
     ok = np.isfinite(ht) & np.isfinite(vel) & np.isfinite(mass) & (mass > 0) & (vel > 0)
     ht, vel, mass = ht[ok], vel[ok], mass[ok]
 
-    rho = np.array([MetSimErosionPlanet.atmDensity(h, const) for h in ht])
+    rho = np.array([MetSimErosion.atmDensity(h, const) for h in ht])
     step = 0.5*rho*vel**3*const.dt
     energy_area = np.cumsum(step)
     energy_mass = np.cumsum(step*const.shape_factor*const.rho**(-2/3.0)*mass**(-1/3.0))

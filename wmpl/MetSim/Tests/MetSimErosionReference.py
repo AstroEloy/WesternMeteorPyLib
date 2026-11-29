@@ -5,7 +5,9 @@ This module has the Fragment class and the ablateAll() and runSimulation() funct
 loop over the fragments in Python. The tests in test_MetSimLoopReference.py run the same constants through
 this module and through MetSimErosion and check that every result is the same to the last bit. The functions
 outside of the loop (the grains, the atmosphere, the wake) are taken from MetSimErosion, so that only the
-loop is compared. A change of the physics of the loop in MetSimErosion has to be made here as well.
+loop is compared. A change of the physics of the loop in MetSimErosion has to be made here as well. The
+records of the loop (Constants.record_terminated, record_heights, deposition_bin) and the triggers of the
+fragmentation entries are not part of this reference.
 """
 
 from __future__ import print_function, division, absolute_import
@@ -307,7 +309,7 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None, atm
         deceleration_total = velocity_change/const.dt
 
         # Compute g at given height
-        gv = G0/((1 + frag.h/const.r_earth)**2)
+        gv = getattr(const, 'G0', G0)/((1 + frag.h/const.r_earth)**2)
 
         # Compute the local zenith angle of the straight path, at the distance of the point on the path
         #   from the centre of the Earth without the drop
@@ -398,6 +400,13 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None, atm
             main_vel = frag.v
             main_dyn_press = dyn_press
 
+            # Add the aerodynamic energy received by the main fragment in the step
+            energy_area_step = 0.5*rho_atm*v_start**3*const.dt
+            const.main_energy_per_area += energy_area_step
+            if m_start > 0:
+                const.main_energy_per_mass += energy_area_step*const.shape_factor*frag.rho**(-2/3.0) \
+                    *m_start**(-1/3.0)
+
         # Keep track of the brightest fragment (checked before the kill-check below so a fragment's own
         #   death tick - where m/v/h/lum first cross a kill threshold - still counts as a valid candidate,
         #   instead of silently vanishing from brightest_* for the tick it actually died on)
@@ -407,6 +416,12 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None, atm
             brightest_length = frag.length
             brightest_vel = frag.v
 
+        # A fragment of a grazing path which climbed back above the start height after the perigee of the path
+        #   has left the atmosphere
+        escaped = getattr(const, 'kill_escaped', False) \
+            and (frag.length > (const.h_init + const.r_earth)*math.cos(const.zenith_angle)) \
+            and (frag.h > const.h_init)
+
         # If the fragment is done, stop ablating
         if  (
             (frag.m <= const.m_kill)
@@ -414,13 +429,14 @@ def ablateAll(fragments, const, compute_wake=False, wake_heights_queue=None, atm
             or (frag.h < const.h_kill)
             or (frag.lum < 0)
             or ((const.len_kill > 0) and (frag.length > const.len_kill))
+            or escaped
             ):
 
             # Grains released at the speed and the height of a fragment which is too slow, too low or too far
             #   would be killed in their first step, which they would take outside of the range of the
             #   luminous efficiency, so they are released only by a fragment which has run out of mass
             release_grains = (frag.v >= const.v_kill) and (frag.h >= const.h_kill) \
-                and not ((const.len_kill > 0) and (frag.length > const.len_kill))
+                and not ((const.len_kill > 0) and (frag.length > const.len_kill)) and (not escaped)
 
             # Release the mass eroded in this step, as the grains are made below only for living fragments
             if release_grains and frag.erosion_enabled and (abs(mass_loss_erosion) > 0):
@@ -913,6 +929,8 @@ def runSimulation(const, compute_wake=False):
     const.total_time = 0
     const.n_active = 1
     const.total_fragments = 1
+    const.main_energy_per_area = 0.0
+    const.main_energy_per_mass = 0.0
     const.main_bottom_ht = const.h_init
 
 

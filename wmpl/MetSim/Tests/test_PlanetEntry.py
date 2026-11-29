@@ -12,7 +12,8 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntry import encounterSpeedCircular, encounterSpeedOpik, encounterSpeedEnvelope, \
     fitDensityPoly, heightForDensity, luminousSegment, extendAtmosphereDown, areaFractionAbove
-from wmpl.MetSim.PlanetEntry import magnitudeAtHeight, runSummary, entriesAfterDynPressurePeak, loadPlanetConstants
+from wmpl.MetSim.PlanetEntry import magnitudeAtHeight, runSummary, entriesAfterDynPressurePeak, loadFitConstants, \
+    saveRunConstants
 from wmpl.MetSim.PlanetEntryFigures import mainEnd
 
 
@@ -204,40 +205,38 @@ def test_main_end_of_a_fragment_that_ablated_away():
 
 
 def test_planet_constants_reload_with_their_triggers():
-    """ The constants of a planet run saved to JSON load back with the triggers of their fragmentation entries,
-    which GUI.loadConstants drops. """
+    """ The constants of a planet run saved to JSON load back with the gravity of the planet and the triggers of
+    their fragmentation entries. """
 
     import os
     import shutil
     import tempfile
 
-    import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
-    from wmpl.MetSim.GUI import FragmentationEntry, loadConstants, saveConstants
+    import wmpl.MetSim.MetSimErosion as MetSimErosion
+    from wmpl.MetSim.GUI import FragmentationEntry
 
-    const = MetSimErosionPlanet.Constants()
+    const = MetSimErosion.Constants()
     const.erosion_on = False
     const.G0 = 3.71
     const.fragmentation_on = True
     const.fragmentation_entries = [FragmentationEntry("F", 40000, 3, 25.0, None, None, None, None, None, None),
         FragmentationEntry("EF", 50000, 1, 40.0, None, None, 1e-7, 1e-4, 1e-3, 2.0)]
-    const.fragmentation_entries[0].trigger_dyn_pressure = 5.6e5
+    const.fragmentation_entries[0].trigger_quantity = 'dyn_pressure'
+    const.fragmentation_entries[0].trigger_value = 5.6e5
     const.fragmentation_entries[1].trigger_quantity = 'energy_per_mass'
     const.fragmentation_entries[1].trigger_value = 2.5e6
 
     dir_path = tempfile.mkdtemp()
     try:
-        saveConstants(const, dir_path, 'planet_run.json')
-        json_path = os.path.join(dir_path, 'planet_run.json')
-
-        assert not hasattr(loadConstants(json_path)[0].fragmentation_entries[0], 'trigger_dyn_pressure')
-
-        const_loaded = loadPlanetConstants(json_path)
+        saveRunConstants(const, dir_path, 'planet_run.json')
+        const_loaded = loadFitConstants(os.path.join(dir_path, 'planet_run.json'))
 
     finally:
         shutil.rmtree(dir_path)
 
     assert const_loaded.G0 == 3.71
-    assert const_loaded.fragmentation_entries[0].trigger_dyn_pressure == 5.6e5
+    assert const_loaded.fragmentation_entries[0].trigger_quantity == 'dyn_pressure'
+    assert const_loaded.fragmentation_entries[0].trigger_value == 5.6e5
     assert const_loaded.fragmentation_entries[1].trigger_quantity == 'energy_per_mass'
     assert const_loaded.fragmentation_entries[1].trigger_value == 2.5e6
 

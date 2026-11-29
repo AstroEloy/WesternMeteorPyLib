@@ -591,8 +591,13 @@ class WakeContainter(object):
 
 class FragmentationEntry(object):
     def __init__(self, frag_type, height, number, mass_percent, sigma, gamma, erosion_coeff, grain_mass_min, \
-        grain_mass_max, mass_index, normalize_units=False, upward_only=None):
+        grain_mass_max, mass_index, normalize_units=False, upward_only=None, trigger_quantity=None, \
+        trigger_value=None):
         """ A container for every fragmentation entry. 
+
+        trigger_quantity, trigger_value: Perform the entry when this quantity of the main fragment reaches the
+            value, instead of at the height (see MetSimErosion.applyFragmentationEntries): 'dyn_pressure' (Pa),
+            'energy_per_area' (J/m^2), 'energy_per_mass' (J/kg) or 'density' (kg/m^3). None by default.
 
         normalize_units: [bool] Convert the units of sigma and erosion coeff from s^2 km^-2 to s^2 m^-2,
             and convert the height to meters from km.
@@ -690,6 +695,10 @@ class FragmentationEntry(object):
             else:
                 self.mass_index = None
 
+        # Quantity of the main fragment, and its value, which trigger the entry instead of the height
+        self.trigger_quantity = trigger_quantity
+        self.trigger_value = None if trigger_value is None else float(trigger_value)
+
         ### ###
 
 
@@ -719,6 +728,13 @@ class FragmentationEntry(object):
 
         # Final mass of the fragments
         self.final_mass = None
+
+        # Height of the main fragment at the fragmentation (m), and the aerodynamic energy it had received per unit
+        #   cross-section (J/m^2) and per unit mass (J/kg) and the atmosphere density (kg/m^3)
+        self.fragmentation_height = None
+        self.energy_per_area = None
+        self.energy_per_mass = None
+        self.density = None
 
 
         self.resetOutputParameters()
@@ -1773,6 +1789,12 @@ def saveConstants(const, dir_path, file_name):
     for frag_entry in const.fragmentation_entries:
         del frag_entry.fragments
         frag_entry.resetOutputParameters()
+
+    # Remove the records of the last run, which are outputs
+    for name, empty in (('terminated_fragments', []), ('height_crossings', []), ('deposition_mass', {}), \
+        ('deposition_energy', {}), ('deposition_grid', None)):
+        if hasattr(const, name):
+            setattr(const, name, empty)
 
 
     file_path = os.path.join(dir_path, file_name)

@@ -86,8 +86,11 @@ class Constants(object):
         self.atm_table_log10_rho = None
         self.atm_density_info = None
         
-        # Radius of the Earth (m)
+        # Radius of the Earth (m), set to the radius of the planet to simulate another one
         self.r_earth = 6_371_008.7714
+
+        # Surface gravity (m/s^2), set to the gravity of the planet to simulate another one
+        self.G0 = G0
 
         self.total_fragments = 0
 
@@ -259,7 +262,45 @@ class Constants(object):
 
 
         
+        ### Paths reaching the ground or leaving the atmosphere, and records of the run ###
+
+        # Stop the fragments of a grazing path which climbed back above the start height after the perigee of
+        #   the straight path, i.e. which left the atmosphere (without this they fly on)
+        self.kill_escaped = False
+
+        # Record the fragments stopped with mass left (below v_kill, below h_kill, beyond len_kill, with a
+        #   negative luminosity, or leaving the atmosphere) in terminated_fragments, e.g. the ones which reach the
+        #   ground when h_kill is the ground
+        self.record_terminated = False
+
+        # Heights (m) at which the state of every fragment crossing them is recorded in height_crossings (e.g. the
+        #   elevations of the ground), skipping fragments lighter than record_min_mass (kg, per grain). None for no
+        #   record
+        self.record_heights = None
+        self.record_min_mass = 0.0
+
+        # Height bin (m) of the record of the mass ablated and the kinetic energy lost by all fragments
+        #   (deposition_mass, deposition_energy), None for no record
+        self.deposition_bin = None
+
+        ### ###
+
+
+
         ### OUTPUT PARAMETERS ###
+
+        # Records of the run (see the options above): the fragments stopped with mass left, the crossings of
+        #   the recorded heights, and the mass (kg) and the kinetic energy (J) deposited in every height bin (by
+        #   the bin index floor(height/deposition_bin))
+        self.terminated_fragments = []
+        self.height_crossings = []
+        self.deposition_mass = {}
+        self.deposition_energy = {}
+
+        # Aerodynamic energy received by the main fragment since the beginning (Lambda = 1), per unit
+        #   cross-section (J/m^2) and per unit mass (J/kg), which can trigger the fragmentation entries
+        self.main_energy_per_area = 0.0
+        self.main_energy_per_mass = 0.0
 
         # Velocity at the beginning of erosion
         self.erosion_beg_vel = None
@@ -982,6 +1023,140 @@ def killFragment(const, frag, release_grains=True):
 
 
 
+def localZenithAngle(const, length, velocity=None, v_grav_drop=0.0):
+    """ Compute the local zenith angle of the direction of motion at the given length along the path.
+
+    The path is the straight line of heightCurvature(), along which the local zenith angle grows as the meteoroid
+    descends, and goes past 90 deg after the perigee of a grazing path (the angle of the gravity terms of the
+    fragment loop). The drop across the path due to gravity, at the speed v_grav_drop towards the ground, turns
+    the motion down by atan(v_grav_drop/velocity).
+
+    Arguments:
+        const: [Constants object] Simulation constants.
+        length: [float] Length along the path from the beginning of the simulation (m).
+
+    Keyword arguments:
+        velocity: [float] Speed along the path (m/s). None by default, to give the angle of the path itself.
+        v_grav_drop: [float] Speed of the drop across the path (m/s). 0 by default.
+
+    Return:
+        [float] Local zenith angle (radians).
+    """
+
+    r_start = const.r_earth + const.h_init
+    r_cos_zc = r_start*math.cos(const.zenith_angle)
+
+    # Distance of the point on the path from the centre of the planet
+    r_path = math.sqrt(r_start**2 - 2*length*r_cos_zc + length**2)
+
+    zenith = math.acos(min(1.0, max(-1.0, (r_cos_zc - length)/r_path)))
+
+    if velocity:
+        zenith -= math.atan2(v_grav_drop, velocity)
+
+    return zenith
+
+
+
+def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
+    """ Record a fragment which is stopped with mass left in const.terminated_fragments (see
+        Constants.record_terminated).
+
+    Arguments:
+        const: [Constants object] Simulation constants.
+        frag: [Fragment object] Fragment after its last time step.
+        reason: [str] Why it is stopped: 'v_kill', 'h_kill', 'escaped' (it left the atmosphere), 'lum' or
+            'len_kill'. With h_kill at the ground, the 'h_kill' fragments hit the ground.
+        time: [float] Time of the state (s).
+        mass_dropped: [float] Mass of the grains which end with the fragment (kg): the grains in its erosion bins
+            and the mass it eroded in its last step, which are not released when a fragment is stopped.
+
+    Return:
+        None
+    """
+
+    const.terminated_fragments.append({
+        'reason': reason,
+        'time': time,
+        'id': frag.id,
+        'main': frag.main,
+        'grain': frag.grain,
+        'complex_id': frag.complex_id,
+        'n_grains': frag.n_grains,
+        'mass': frag.m,
+        'mass_total': frag.m*frag.n_grains,
+        'mass_bins': mass_dropped,
+        'rho': frag.rho,
+        'velocity': frag.v,
+        'v_grav_drop': frag.v_grav_drop,
+        'zenith_angle_local': localZenithAngle(const, frag.length, frag.v, frag.v_grav_drop),
+        'height': frag.h,
+        'length': frag.length,
+        'dyn_press': frag.dyn_press,
+        })
+
+
+
+def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_start):
+    """ Record the state of a fragment at a height of const.record_heights which it crossed downwards in the time
+        step, interpolated linearly between the states at the beginning and after the integration of the step.
+
+    Arguments:
+        const: [Constants object] Simulation constants, before the time of the step is added.
+        frag: [Fragment object] Fragment after the integration of the step.
+        ht: [float] Crossed height (m).
+        h_start, v_start, m_start, length_start: [float] Height (m), speed (m/s), mass (kg) and length along the
+            path (m) at the beginning of the step.
+
+    Return:
+        None
+    """
+
+    frac = (h_start - ht)/(h_start - frag.h)
+    length = length_start + frac*(frag.length - length_start)
+    velocity = v_start + frac*(frag.v - v_start)
+
+    const.height_crossings.append({
+        'height': ht,
+        'time': const.total_time + frac*const.dt,
+        'id': frag.id,
+        'main': frag.main,
+        'grain': frag.grain,
+        'complex_id': frag.complex_id,
+        'n_grains': frag.n_grains,
+        'mass': m_start + frac*(frag.m - m_start),
+        'mass_bins': erosionBinMass(frag),
+        'velocity': velocity,
+        'length': length,
+        'zenith_angle_local': localZenithAngle(const, length, velocity, frag.v_grav_drop),
+        'rho': frag.rho,
+        })
+
+
+
+def depositionGrid(const):
+    """ Make the grid of the record of the deposition (see Constants.deposition_bin): the index of the bin of its
+        first element, and the mass (kg) and the kinetic energy (J) of every bin, from below h_kill to above the
+        start height, by one time step of the initial speed and one bin. The fragment loop puts what falls outside
+        into the end bins.
+
+    Arguments:
+        const: [Constants object] Simulation constants.
+
+    Return:
+        (k_first, deposition):
+            - k_first: [int] Bin index floor(height/deposition_bin) of the first bin.
+            - deposition: [ndarray] Mass (row 0) and kinetic energy (row 1) of the bins.
+    """
+
+    margin = const.v_init*const.dt + const.deposition_bin
+    k_first = int(math.floor((const.h_kill - margin)/const.deposition_bin))
+    k_last = int(math.floor((const.h_init + margin)/const.deposition_bin))
+
+    return k_first, np.zeros((2, k_last - k_first + 1))
+
+
+
 def disruptFragment(const, frag):
     """ Disrupt a fragment whose dynamic pressure exceeds its strength into fragments and grains, and
         deactivate it.
@@ -1050,8 +1225,22 @@ def disruptFragment(const, frag):
 
 
 
+# Quantities of the main fragment which can trigger a fragmentation entry instead of the height (see
+#   applyFragmentationEntries)
+TRIGGER_QUANTITIES = ('dyn_pressure', 'energy_per_area', 'energy_per_mass', 'density')
+
+
 def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_press):
-    """ Apply the fragmentation entries whose height the main fragment has passed.
+    """ Apply the fragmentation entries whose height the main fragment has passed, or whose trigger it has
+        reached.
+
+    An entry with a trigger_quantity is performed, whatever its height, on the first time step at which that
+    quantity of the main fragment reaches its trigger_value: 'dyn_pressure' (Pa, Gamma = 1, as stored in
+    frag_entry.dyn_pressure), 'energy_per_area' (J/m^2) or 'energy_per_mass' (J/kg), the aerodynamic energy
+    received since the beginning (Constants.main_energy_per_area and main_energy_per_mass), or 'density' (kg/m^3,
+    the atmosphere density of the dynamic pressure). An entry whose value is never reached is never performed, e.g.
+    an entry pinned to the dynamic pressure it had on Earth, on another planet. Every entry performed records the
+    height and the four quantities when it was performed, so that a run can be triggered again by any of them.
 
     Arguments:
         const: [Constants object] Simulation constants.
@@ -1070,20 +1259,41 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
 
     if len(frags_to_do):
 
+        # Quantities of the main fragment which can trigger the entries
+        trigger_values = {
+            'dyn_pressure': dyn_press,
+            'energy_per_area': const.main_energy_per_area,
+            'energy_per_mass': const.main_energy_per_mass,
+            'density': dyn_press/frag.v**2,
+            }
+
         # Go through all fragmentations that needs to be performed
         for frag_entry in frags_to_do:
 
-            # Check if the height of the main fragment is right to perform the operation.
+            # Run an entry with a trigger when the quantity of the main fragment reaches its value
+            trigger_quantity = getattr(frag_entry, 'trigger_quantity', None)
+            if trigger_quantity is not None:
+
+                if trigger_quantity not in trigger_values:
+                    raise ValueError("Unknown trigger quantity {:s}, use one of {:s}".format(repr(trigger_quantity),
+                        ', '.join(TRIGGER_QUANTITIES)))
+
+                fragmentation_triggered = trigger_values[trigger_quantity] >= frag_entry.trigger_value
+
+            # Otherwise, check if the height of the main fragment is right to perform the operation.
             # Run if:
             # (a) If the fireball is going down and the fragmentation is for the downward direction
             # (b) If the fireball is going up and the fragmentation is for the upward direction
             #     And the fireball started going up
-            if ( (not frag_entry.upward_only) and (frag.h < frag_entry.height) ) \
-            or (
-                frag_entry.upward_only
-                and (frag.h > frag_entry.height)
-                and (frag.h > const.main_bottom_ht)
-                ):
+            else:
+                fragmentation_triggered = ( (not frag_entry.upward_only) and (frag.h < frag_entry.height) ) \
+                    or (
+                        frag_entry.upward_only
+                        and (frag.h > frag_entry.height)
+                        and (frag.h > const.main_bottom_ht)
+                        )
+
+            if fragmentation_triggered:
 
                 parent_initial_mass = frag.m
 
@@ -1210,6 +1420,10 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
                 frag_entry.dyn_pressure = dyn_press
                 frag_entry.velocity = frag.v
                 frag_entry.parent_mass = parent_initial_mass
+                frag_entry.fragmentation_height = frag.h
+                frag_entry.energy_per_area = trigger_values['energy_per_area']
+                frag_entry.energy_per_mass = trigger_values['energy_per_mass']
+                frag_entry.density = trigger_values['density']
 
 
 
@@ -1388,6 +1602,25 @@ def runSimulation(const, compute_wake=False):
             # Perform every fragmentation again, as the entries keep their status from the previous run
             frag_entry.done = False
 
+            # Clear the conditions of the fragmentation of the previous run, which an entry not performed in this
+            #   one (e.g. one whose trigger is not reached) would keep
+            for name in ('time', 'dyn_pressure', 'velocity', 'parent_mass', 'mass', 'final_mass', \
+                'fragmentation_height', 'energy_per_area', 'energy_per_mass', 'density'):
+                setattr(frag_entry, name, None)
+
+
+    # Reset the energy received by the main fragment and the records of the run
+    const.main_energy_per_area = 0.0
+    const.main_energy_per_mass = 0.0
+    const.terminated_fragments = []
+    const.height_crossings = []
+    const.deposition_mass = {}
+    const.deposition_energy = {}
+
+    # Make the grid of the record of the deposition, which the fragment loop fills
+    if getattr(const, 'deposition_bin', None):
+        const.deposition_grid = depositionGrid(const)
+
 
     fragments = []
 
@@ -1465,6 +1698,17 @@ def runSimulation(const, compute_wake=False):
         if frag.main:
             frag_main = frag
             break
+
+
+    # Keep the bins of the record of the deposition which have a deposition, by bin index
+    if getattr(const, 'deposition_grid', None) is not None:
+
+        k_first, deposition = const.deposition_grid
+        for i in np.nonzero(np.any(deposition != 0, axis=0))[0]:
+            const.deposition_mass[k_first + int(i)] = float(deposition[0, i])
+            const.deposition_energy[k_first + int(i)] = float(deposition[1, i])
+
+        const.deposition_grid = None
 
 
     ### Find the fragments born out of complex fragmentations and assign them to the fragmentation entries ###

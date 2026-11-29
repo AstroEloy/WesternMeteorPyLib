@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from wmpl.MetSim.MetSimErosionPlanet import heightCurvature
+from wmpl.MetSim.MetSimErosion import heightCurvature
 from wmpl.MetSim.PlanetEntry import PLANETS
 from wmpl.MetSim.PlanetEntryVisibility import lightSource, trackPoints, groundObservers, peakApparentMagnitude, \
     detectionArea, orbitalView, runVisibility, M_LIMS, MIN_ELEVATION_DEG

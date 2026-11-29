@@ -47,7 +47,7 @@ import matplotlib.transforms
 
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
     entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
-import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
+import wmpl.MetSim.MetSimErosion as MetSimErosion
 
 
 # Colors (validated default palette: blue and red slots), neutral inks for observations and guides
@@ -269,8 +269,8 @@ def figAtmospheres(study, out_dir, compare=()):
 
     # Earth: the atmosphere of the fit (its density table, or its polynomial), over the heights the fit simulates
     ht_e = np.linspace(20e3, study.const_earth.h_init, 400)
-    rho_e = np.array([MetSimErosionPlanet.atmDensity(h, study.const_earth) for h in ht_e])
-    earth_atm = 'MSIS table' if MetSimErosionPlanet.MetSimErosion.usesAtmDensityTable(study.const_earth) \
+    rho_e = np.array([MetSimErosion.atmDensity(h, study.const_earth) for h in ht_e])
+    earth_atm = 'MSIS table' if MetSimErosion.usesAtmDensityTable(study.const_earth) \
         else 'NRLMSISE-00 polynomial'
     ax_rho.plot(rho_e, ht_e/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth ({:s} of the fit)'.format(earth_atm))
 
