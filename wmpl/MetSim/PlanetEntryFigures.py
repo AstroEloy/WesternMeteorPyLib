@@ -175,8 +175,9 @@ def publishedLag(results, traj, dt):
 
 
 def mainEnd(results):
-    """ Where the ablation of the main fragment ends: its height and state if it stopped ablating (v_kill), or
-    None for the height if it reached the bottom of the simulation still ablating. """
+    """ Where the ablation of the main fragment ends: its height and state if it ended in the air (it stopped
+    ablating at v_kill, ablated away or was disrupted), or None for the height if it reached the bottom of the
+    simulation still ablating. """
 
     rec = next((r for r in results.const.terminated_fragments if r['main']), None)
     frag_main = results.frag_main
@@ -185,7 +186,9 @@ def mainEnd(results):
     if (rec is not None) and (rec['reason'] == 'escaped'):
         raise ValueError("The main fragment leaves the atmosphere (grazing entry): reduce the zenith angles")
 
-    ended = (rec is not None) and (rec['reason'] == 'v_kill')
+    # Only a main fragment recorded at h_kill reached the bottom: one which ablated away or was disrupted leaves no
+    #   record, and ended where it vanished
+    ended = (rec is None) or (rec['reason'] != 'h_kill')
 
     return {
         'ablation_end_km': float(frag_main.h/1000) if ended else None,
@@ -999,9 +1002,9 @@ def makeFigureSet(study, out_dir, compare=(), zenith_grid=None, atm_variants=Non
             'type': entry_e.frag_type,
             'mass_percent': entry_e.mass_percent,
             'number': entry_e.number,
-            'earth_ht_km': entry_e.fragmentation_height/1000,
-            'dyn_pressure_kPa': entry_e.dyn_pressure/1000,
-            'earth_velocity_kms': entry_e.velocity/1000,
+            'earth_ht_km': entry_e.fragmentation_height/1000 if entry_e.done else None,
+            'dyn_pressure_kPa': entry_e.dyn_pressure/1000 if entry_e.done else None,
+            'earth_velocity_kms': entry_e.velocity/1000 if entry_e.done else None,
             }
         for key in ('nominal', 'slowest', 'fastest'):
             entry_p = runs[key].const.fragmentation_entries[i]

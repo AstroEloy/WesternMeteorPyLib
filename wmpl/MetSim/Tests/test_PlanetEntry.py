@@ -12,6 +12,8 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntry import encounterSpeedCircular, encounterSpeedOpik, encounterSpeedEnvelope, \
     fitDensityPoly, heightForDensity, luminousSegment, extendAtmosphereDown, areaFractionAbove
+from wmpl.MetSim.PlanetEntry import magnitudeAtHeight, runSummary, entriesAfterDynPressurePeak, loadPlanetConstants
+from wmpl.MetSim.PlanetEntryFigures import mainEnd
 
 
 def test_circular_encounter_matches_planet_vel():
@@ -132,6 +134,114 @@ def test_luminous_segment_end_is_lowest_bright_point():
     assert segment['luminous_at_bottom']
 
 
+def test_magnitude_at_height_stops_at_the_lowest_point():
+    """ The magnitude at a height is interpolated on the track down to its lowest point: after the leading fragment
+    ends, the next one is higher up, and the heights are no longer monotonic. """
+
+    results = SimpleNamespace(
+        time_arr=np.arange(6.0),
+        leading_frag_height_arr=np.array([100e3, 60e3, 30e3, 20e3, 28e3, 27e3]),
+        leading_frag_vel_arr=np.full(6, 10e3),
+        abs_magnitude=np.array([2.0, -4.0, -9.0, -5.0, 1.0, 2.0]),
+        const=SimpleNamespace(h_kill=0.0, dt=0.005),
+        )
+
+    # Between 30 km (-9) and 20 km (-5) on the way down, not on the higher fragment at 27-28 km
+    assert abs(magnitudeAtHeight(results, 25e3) - (-7.0)) < 1e-12
+
+
+def test_run_summary_without_an_end():
+    """ A run brighter than the begin threshold but never brighter than the end threshold has a begin height, no
+    end height and no luminous duration. """
+
+    hts = np.array([100e3, 80e3, 60e3, 40e3, 20e3])
+    results = SimpleNamespace(
+        time_arr=np.arange(5.0),
+        leading_frag_height_arr=hts,
+        leading_frag_vel_arr=np.full(5, 12e3),
+        abs_magnitude=np.array([0.0, -3.0, -6.0, -4.0, -1.0]),
+        main_dyn_press_arr=np.array([1e3, 1e4, 1e5, 2e5, 1e5]),
+        main_height_arr=hts,
+        const=SimpleNamespace(h_kill=0.0, dt=0.005, h_init=120e3, v_init=12e3, zenith_angle=0.5),
+        )
+
+    summary = runSummary(results, -2.0, -8.0)
+
+    assert summary['begin_ht_km'] is not None
+    assert summary['end_ht_km'] is None
+    assert summary['luminous_duration_s'] is None
+
+
+def test_entries_after_the_dyn_pressure_peak():
+    """ An entry performed while the dynamic pressure of the main fragment falls after its peak is flagged, one on
+    the rising branch and one not performed are not. The time of an entry is the beginning of its step. """
+
+    def _entry(time, dyn_pressure):
+        return SimpleNamespace(done=True, time=time, dyn_pressure=dyn_pressure)
+
+    results = SimpleNamespace(
+        time_arr=np.arange(1.0, 7.0),
+        main_dyn_press_arr=np.array([1.0, 3.0, 5.0, 4.0, 2.0, 1.0])*1e5,
+        const=SimpleNamespace(fragmentation_entries=[_entry(1.0, 3e5), _entry(3.0, 4e5),
+            SimpleNamespace(done=False)]),
+        )
+
+    assert entriesAfterDynPressurePeak(results) == [1]
+
+
+def test_main_end_of_a_fragment_that_ablated_away():
+    """ A main fragment which ablated away (no record) or stopped ablating ended in the air, where it ended; only one
+    recorded at h_kill reached the bottom of the simulation. """
+
+    frag_main = SimpleNamespace(h=20e3, m=1e-15, v=5e3)
+
+    def _end(records):
+        return mainEnd(SimpleNamespace(const=SimpleNamespace(terminated_fragments=records), frag_main=frag_main))
+
+    assert _end([])['ablation_end_km'] == 20.0
+    assert _end([{'main': True, 'reason': 'v_kill'}])['ablation_end_km'] == 20.0
+    assert _end([{'main': True, 'reason': 'h_kill'}])['ablation_end_km'] is None
+
+
+def test_planet_constants_reload_with_their_triggers():
+    """ The constants of a planet run saved to JSON load back with the triggers of their fragmentation entries,
+    which GUI.loadConstants drops. """
+
+    import os
+    import shutil
+    import tempfile
+
+    import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
+    from wmpl.MetSim.GUI import FragmentationEntry, loadConstants, saveConstants
+
+    const = MetSimErosionPlanet.Constants()
+    const.erosion_on = False
+    const.G0 = 3.71
+    const.fragmentation_on = True
+    const.fragmentation_entries = [FragmentationEntry("F", 40000, 3, 25.0, None, None, None, None, None, None),
+        FragmentationEntry("EF", 50000, 1, 40.0, None, None, 1e-7, 1e-4, 1e-3, 2.0)]
+    const.fragmentation_entries[0].trigger_dyn_pressure = 5.6e5
+    const.fragmentation_entries[1].trigger_quantity = 'energy_per_mass'
+    const.fragmentation_entries[1].trigger_value = 2.5e6
+
+    dir_path = tempfile.mkdtemp()
+    try:
+        saveConstants(const, dir_path, 'planet_run.json')
+        json_path = os.path.join(dir_path, 'planet_run.json')
+
+        assert not hasattr(loadConstants(json_path)[0].fragmentation_entries[0], 'trigger_dyn_pressure')
+
+        const_loaded = loadPlanetConstants(json_path)
+
+    finally:
+        shutil.rmtree(dir_path)
+
+    assert const_loaded.G0 == 3.71
+    assert const_loaded.fragmentation_entries[0].trigger_dyn_pressure == 5.6e5
+    assert const_loaded.fragmentation_entries[1].trigger_quantity == 'energy_per_mass'
+    assert const_loaded.fragmentation_entries[1].trigger_value == 2.5e6
+
+
 if __name__ == "__main__":
 
     test_circular_encounter_matches_planet_vel()
@@ -143,5 +253,10 @@ if __name__ == "__main__":
     test_isothermal_extension_rebuilds_hydrostatic_atmosphere()
     test_area_fraction_above()
     test_luminous_segment_end_is_lowest_bright_point()
+    test_magnitude_at_height_stops_at_the_lowest_point()
+    test_run_summary_without_an_end()
+    test_entries_after_the_dyn_pressure_peak()
+    test_main_end_of_a_fragment_that_ablated_away()
+    test_planet_constants_reload_with_their_triggers()
 
     print("All PlanetEntry tests passed.")

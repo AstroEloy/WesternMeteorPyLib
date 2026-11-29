@@ -595,6 +595,63 @@ def loadFitConstants(json_path):
     return const
 
 
+def loadPlanetConstants(json_path):
+    """ Load the constants of a planet run saved by runPlanetEntry (*_sim_fit_dyn_pressure.json), with the triggers
+    of the fragmentation entries, which GUI.loadConstants does not keep (it keeps the arguments of
+    FragmentationEntry only).
+
+    Arguments:
+        json_path: [str] Path to the saved constants.
+
+    Return:
+        const: [MetSimErosionPlanet.Constants]
+
+    """
+
+    const = loadFitConstants(json_path)
+
+    with open(json_path) as f:
+        entries_json = json.load(f).get('fragmentation_entries', [])
+
+    for frag_entry, entry_json in zip(const.fragmentation_entries, entries_json):
+        for attr in ('trigger_quantity', 'trigger_value', 'trigger_dyn_pressure'):
+            if attr in entry_json:
+                setattr(frag_entry, attr, entry_json[attr])
+
+    return const
+
+
+def entriesAfterDynPressurePeak(results):
+    """ Fragmentation entries performed after the dynamic pressure of the main fragment had peaked, i.e. at a lower
+    dynamic pressure than before. Triggered by the dynamic pressure on the planet, such an entry fires when the
+    rising dynamic pressure first reaches its value, before the peak and possibly before the entries that preceded
+    it on Earth.
+
+    Arguments:
+        results: [SimulationResults] Earth run.
+
+    Return:
+        [list] Indices of the entries.
+
+    """
+
+    dyn = np.asarray(results.main_dyn_press_arr, dtype=np.float64)
+    time_arr = np.asarray(results.time_arr, dtype=np.float64)
+
+    out = []
+    for i, frag_entry in enumerate(results.const.fragmentation_entries):
+
+        if not frag_entry.done:
+            continue
+
+        # The dynamic pressure of the steps before the one in which the entry fired
+        before = dyn[(time_arr <= frag_entry.time + 1e-9) & np.isfinite(dyn)]
+        if len(before) and (frag_entry.dyn_pressure < np.max(before)*(1 - 1e-9)):
+            out.append(i)
+
+    return out
+
+
 def runSim(const):
     """ Run MetSimErosionPlanet on a copy of the constants and return the SimulationResults. The constants used in
     the run (with the fragmentation outputs and the terminated fragments) are in results.const. """
@@ -781,10 +838,20 @@ def luminousSegment(results, mag_beg, mag_end):
     return out
 
 
+def _descendingTrack(results):
+    """ The track of _finiteTrack down to its lowest point. When a leading fragment ends, the next one is higher up,
+    so after the lowest point the heights are not monotonic and cannot be interpolated. """
+
+    time_arr, ht, vel, mag = _finiteTrack(results)
+    k = int(np.argmin(ht)) + 1
+
+    return time_arr[:k], ht[:k], vel[:k], mag[:k]
+
+
 def magnitudeAtHeight(results, ht_query):
     """ Absolute magnitude of the simulation at the given leading fragment height (first passage). """
 
-    _, ht, _, mag = _finiteTrack(results)
+    _, ht, _, mag = _descendingTrack(results)
 
     return float(np.interp(ht_query, ht[::-1], mag[::-1]))
 
@@ -797,7 +864,7 @@ def lightCurveResiduals(results, lc_data):
 
     """
 
-    _, ht, _, mag = _finiteTrack(results)
+    _, ht, _, mag = _descendingTrack(results)
 
     out = {}
     for site in lc_data.sites:
@@ -829,7 +896,7 @@ def dynamicsResiduals(results, traj):
 
     """
 
-    time_arr, ht, vel, _ = _finiteTrack(results)
+    time_arr, ht, vel, _ = _descendingTrack(results)
 
     per_station = []
     for obs in traj.observations:
@@ -979,8 +1046,11 @@ def arrivalStates(results, min_piece_mass=1e-3):
     """
 
     const = results.const
+
+    # Fragments which ended above the ground: stopped (v_kill), or ended by another limit of MetSim
     ended = [rec for rec in const.terminated_fragments
-        if (rec['reason'] == 'v_kill') and (rec['mass'] >= min_piece_mass)]
+        if (rec['reason'] not in ('h_kill', 'escaped')) and (rec['mass'] >= min_piece_mass)]
+    main_escaped = any(rec['main'] and (rec['reason'] == 'escaped') for rec in const.terminated_fragments)
 
     out = []
     for level in const.record_heights:
@@ -996,6 +1066,8 @@ def arrivalStates(results, min_piece_mass=1e-3):
             main = dict(_pieceState(main_arrival), fate='arrives ablating')
         elif main_ended is not None:
             main = dict(_pieceState(main_ended), fate='ablation ended above')
+        elif main_escaped:
+            main = {'fate': 'left the atmosphere'}
         else:
             main = {'fate': 'ablated away'}
 
@@ -1030,7 +1102,7 @@ def runSummary(results, mag_beg, mag_end):
         'peak_velocity_kms': float(vel[k_peak]/1000),
         'begin_ht_km': None if segment['begin_ht'] is None else segment['begin_ht']/1000,
         'end_ht_km': None if segment['end_ht'] is None else segment['end_ht']/1000,
-        'luminous_duration_s': None if segment['begin_time'] is None
+        'luminous_duration_s': None if (segment['begin_time'] is None) or (segment['end_time'] is None)
             else segment['end_time'] - segment['begin_time'],
         'luminous_at_bottom': segment['luminous_at_bottom'],
         'begin_ht_km_dM2.5': None if segment_rel['begin_ht'] is None else segment_rel['begin_ht']/1000,
@@ -1293,6 +1365,7 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
 
     validation = {
         'dyn_pressure_json_vs_run_max_rel_diff': max(dyn_check) if dyn_check else None,
+        'entries_after_dyn_pressure_peak': entriesAfterDynPressurePeak(results_earth),
         'dynamics_along_track_residuals': dynamicsResiduals(results_earth, traj),
         'light_curve_residuals': lightCurveResiduals(results_earth, lc_data) if lc_data else None,
         }
@@ -1330,7 +1403,8 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
             }
 
     else:
-        ht_tab, rho_tab = loadAtmosphereTable(planet['atm_csv'])
+        raise NotImplementedError("Only planets with a terrain model are supported (an atmosphere referenced to the "
+            "areoid and the hypsometry of the surface): the runs record the arrival at every ground elevation")
 
     # Start height with the density of the Earth start height, in the atmosphere of the Earth run (the density
     #   table of the fit if it has one, otherwise its polynomial)
@@ -1484,8 +1558,14 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
         mag_ref = -2.5*np.log10(results_list_ref[:, 1]/const_equiv.P_0m)
     n_common = min(len(mag_ref), len(results_planet.abs_magnitude))
     finite = np.isfinite(mag_ref[:n_common]) & np.isfinite(results_planet.abs_magnitude[:n_common])
-    ref_engine_max_dmag = float(np.max(np.abs(mag_ref[:n_common][finite]
-        - results_planet.abs_magnitude[:n_common][finite])))
+    dmag = np.abs(mag_ref[:n_common][finite] - results_planet.abs_magnitude[:n_common][finite])
+    ref_engine_max_dmag = float(np.max(dmag))
+
+    # The largest difference is at the end, where the light curve falls steeply and the runs end a few steps apart:
+    #   the typical difference is taken over the steps brighter than the end threshold
+    luminous = results_planet.abs_magnitude[:n_common][finite] <= mag_end
+    ref_engine_dmag_luminous = [float(q) for q in np.percentile(dmag[luminous], [50, 95])] if np.any(luminous) \
+        else [None, None]
 
     ### ###
 
@@ -1516,6 +1596,7 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
         'kinematics': kinematics,
         'height_equivalent_constants_reproduce_run': equiv_identical,
         'height_equivalent_reference_engine_max_dmag': ref_engine_max_dmag,
+        'height_equivalent_reference_engine_dmag_luminous_p50_p95': ref_engine_dmag_luminous,
         'earth': runSummary(results_earth, mag_beg, mag_end),
         'planet_nominal': runSummary(results_planet, mag_beg, mag_end),
         'planet_envelope': {label: runSummary(res, mag_beg, mag_end) for label, res in envelope_runs},
@@ -1566,6 +1647,12 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
     return summary
 
 
+def _formatKm(value):
+    """ A height in km for the printout, '-' if there is none. """
+
+    return '-' if value is None else '{:.2f}'.format(value)
+
+
 def printSummary(summary):
     """ Console report. """
 
@@ -1578,6 +1665,10 @@ def printSummary(summary):
     print("EARTH VALIDATION")
     print("  Stored vs recomputed fragmentation dynamic pressures: max rel. diff = {:.2e}".format(
         val['dyn_pressure_json_vs_run_max_rel_diff']))
+    if val['entries_after_dyn_pressure_peak']:
+        print("  WARNING: entries {:s} were performed after the dynamic pressure peak on Earth; triggered by the "
+            "dynamic pressure, they fire before the peak on the planet".format(
+            ', '.join(str(i) for i in val['entries_after_dyn_pressure_peak'])))
     print("  Dynamics, along-track RMS: {:.0f} m ({:d} points)".format(
         val['dynamics_along_track_residuals']['all']['rms_m'], val['dynamics_along_track_residuals']['all']['n']))
     if val['light_curve_residuals']:
@@ -1604,13 +1695,20 @@ def printSummary(summary):
     print("  Start {:.2f} km, v_entry nominal {:.3f} km/s (envelope {:.2f}-{:.2f}), zenith {:.2f} deg".format(
         kin['h_init_km'], kin['v_entry_nominal_kms'], *kin['v_entry_envelope_kms'], kin['zenith_angle_deg']))
     print("  Height-equivalent MetSim constants reproduce the run exactly: {}; in the MetSim GUI (reference "
-        "engine: density polynomial, Earth gravity) max |dM| = {:.2f} mag".format(summary['height_equivalent_constants_reproduce_run'],
+        "engine: the same density table, Earth gravity) |dM| = {:s} (median) / {:s} (95%) mag while brighter "
+        "than the end threshold, {:.2f} mag at most (at the end)".format(
+        summary['height_equivalent_constants_reproduce_run'],
+        *['-' if q is None else '{:.2f}'.format(q)
+            for q in summary['height_equivalent_reference_engine_dmag_luminous_p50_p95']],
         summary['height_equivalent_reference_engine_max_dmag']))
 
     print()
     print("FRAGMENTATION (Earth -> {:s} nominal)".format(planet))
     for row in summary['fragmentation']:
-        earth = "{:6.2f} km {:7.1f} kPa".format(row['earth_ht_km'], row['earth_dyn_pressure_kPa'])
+        if row['earth_dyn_pressure_kPa'] is None:
+            earth = "{:6.2f} km (not performed on Earth)".format(row['earth_ht_km'])
+        else:
+            earth = "{:6.2f} km {:7.1f} kPa".format(row['earth_ht_km'], row['earth_dyn_pressure_kPa'])
         if row['planet_performed']:
             plan = "{:6.2f} km {:7.1f} kPa  v {:5.2f} km/s  parent {:.3g} kg".format(row['planet_ht_km'],
                 row['planet_dyn_pressure_kPa'], row['planet_velocity_kms'], row['planet_parent_mass_kg'])
@@ -1626,10 +1724,11 @@ def printSummary(summary):
     runs = [('Earth', summary['earth']), (planet + ' nominal', summary['planet_nominal'])]
     runs += [(planet + ' ' + label.split(' ')[0], res) for label, res in summary['planet_envelope'].items()]
     for name, res in runs:
-        print("  {:14s} {:5.2f}  {:6.2f}  {:6.2f}  {:6.2f}  {:6.2f}   ({:6.2f} {:6.2f})  {:6.1f} kPa@{:5.2f}  "
+        print("  {:14s} {:5.2f}  {:6.2f}  {:6.2f}  {:>6s}  {:>6s}   ({:>6s} {:>6s})  {:6.1f} kPa@{:5.2f}  "
             "{:5.2f} km {:4.2f} km/s M={:+.2f}{:s}".format(
-            name, res['v_init_kms'], res['peak_abs_mag'], res['peak_ht_km'], res['begin_ht_km'], res['end_ht_km'],
-            res['begin_ht_km_dM2.5'], res['end_ht_km_dM2.5'], res['max_main_dyn_pressure_kPa'],
+            name, res['v_init_kms'], res['peak_abs_mag'], res['peak_ht_km'], _formatKm(res['begin_ht_km']),
+            _formatKm(res['end_ht_km']), _formatKm(res['begin_ht_km_dM2.5']), _formatKm(res['end_ht_km_dM2.5']),
+            res['max_main_dyn_pressure_kPa'],
             res['max_main_dyn_pressure_ht_km'], res['last_step_ht_km'], res['last_step_velocity_kms'],
             res['last_step_abs_mag'], '  (luminous down to the ground)' if res['luminous_at_bottom'] else ''))
 

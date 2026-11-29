@@ -143,8 +143,8 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
 
     ax = axes[0]
     y = np.arange(n_entries)
-    ax.scatter([e.fragmentation_height/1000 for e in entries_e], y, color=COLOR_EARTH, s=36, zorder=3,
-        label='Earth')
+    ax.scatter([e.fragmentation_height/1000 if e.done else np.nan for e in entries_e], y, color=COLOR_EARTH, s=36,
+        zorder=3, label='Earth')
     offsets = np.linspace(-0.27, 0.27, len(TRIGGERS))
     for k, trigger in enumerate(TRIGGERS):
         entries_p = runs[trigger]['nominal'].const.fragmentation_entries
@@ -169,7 +169,8 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     ax = axes[1]
     ht_e, _, em_e = receivedEnergy(res_e)
     ax.plot(em_e/1e6, ht_e/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth')
-    ax.scatter([e.energy_per_mass/1e6 for e in entries_e], [e.fragmentation_height/1000 for e in entries_e],
+    done_e = [e for e in entries_e if e.done]
+    ax.scatter([e.energy_per_mass/1e6 for e in done_e], [e.fragmentation_height/1000 for e in done_e],
         color=COLOR_EARTH, s=22, zorder=3)
     for trigger in ('dyn_pressure', 'energy_per_mass'):
         res = runs[trigger]['nominal']
