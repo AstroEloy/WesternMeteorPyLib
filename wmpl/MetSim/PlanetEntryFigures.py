@@ -47,7 +47,7 @@ import matplotlib.transforms
 
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
     entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
-from wmpl.MetSim.MetSimErosionCyTools import atmDensityPoly
+import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
 
 
 # Colors (validated default palette: blue and red slots), neutral inks for observations and guides
@@ -264,10 +264,12 @@ def figAtmospheres(study, out_dir, compare=()):
     fig, (ax_rho, ax_diff, ax_zoom) = plt.subplots(1, 3, figsize=(15, 6),
         gridspec_kw={'width_ratios': [1.15, 1, 0.9]})
 
-    # Earth: the density polynomial of the fit, over the heights the fit simulates
+    # Earth: the atmosphere of the fit (its density table, or its polynomial), over the heights the fit simulates
     ht_e = np.linspace(20e3, study.const_earth.h_init, 400)
-    rho_e = np.array([atmDensityPoly(h, study.const_earth.dens_co) for h in ht_e])
-    ax_rho.plot(rho_e, ht_e/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth (NRLMSISE-00 fit of the event)')
+    rho_e = np.array([MetSimErosionPlanet.atmDensity(h, study.const_earth) for h in ht_e])
+    earth_atm = 'MSIS table' if MetSimErosionPlanet.MetSimErosion.usesAtmDensityTable(study.const_earth) \
+        else 'NRLMSISE-00 polynomial'
+    ax_rho.plot(rho_e, ht_e/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth ({:s} of the fit)'.format(earth_atm))
 
     # Planet profile used, with the hydrostatic extension marked
     ht_ext_top = study.terrain['atm_extension']['ht_free_start_m'] if study.terrain else -np.inf

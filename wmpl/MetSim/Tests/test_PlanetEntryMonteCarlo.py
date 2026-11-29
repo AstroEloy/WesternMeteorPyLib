@@ -144,7 +144,8 @@ def test_weighted_quantiles():
 
 def test_fate_budget_closes():
     """ Deposited, impacting, dark flight and escaped mass and energy, plus the untracked rest, give the initial
-    values at every ground elevation; the deposition below the ground is not counted as deposited. """
+    values at every ground elevation; the deposition below the ground is not counted as deposited, and the grains
+    in the erosion bins of a piece go with it. """
 
     levels = np.array([1000.0, 500.0, 0.0])
     bin_size = 250.0
@@ -153,9 +154,9 @@ def test_fate_budget_closes():
         deposition_mass={-1: 0.1, 0: 0.2, 1: 0.3, 2: 0.4, 3: 0.5, 40: 0.2},
         deposition_energy={-1: 1e6, 0: 2e6, 1: 3e6, 2: 4e6, 3: 5e6, 40: 80e6},
         terminated_fragments=[{'reason': 'v_kill', 'height': 600.0, 'mass': 0.05, 'mass_total': 0.1, 'n_grains': 2,
-            'velocity': 2500.0, 'main': False}],
-        height_crossings=[{'height': 1000.0, 'mass': 0.3, 'n_grains': 1, 'velocity': 4000.0},
-            {'height': 0.0, 'mass': 0.2, 'n_grains': 1, 'velocity': 3000.0}])
+            'mass_bins': 0.05, 'velocity': 2500.0, 'main': False}],
+        height_crossings=[{'height': 1000.0, 'mass': 0.3, 'n_grains': 1, 'mass_bins': 0.1, 'velocity': 4000.0},
+            {'height': 0.0, 'mass': 0.2, 'n_grains': 1, 'mass_bins': 0.0, 'velocity': 3000.0}])
 
     dep_mass, dep_energy = depositionProfile(const, -500.0, 60, bin_size=bin_size)
     assert abs(np.sum(dep_mass) - 1.7) < 1e-12
@@ -164,8 +165,9 @@ def test_fate_budget_closes():
 
     # Above 1000 m: bins 4 and up (0.2 kg); above 0 m: bins 0 and up (1.6 kg)
     assert np.allclose(out['mass_air_kg'], [0.2, 0.2 + 0.5 + 0.4, 1.6])
-    assert np.allclose(out['mass_impact_kg'], [0.3, 0.0, 0.2])
-    assert np.allclose(out['mass_dark_kg'], [0.0, 0.1, 0.1])
+    assert np.allclose(out['mass_impact_kg'], [0.3 + 0.1, 0.0, 0.2])
+    assert np.allclose(out['mass_dark_kg'], [0.0, 0.1 + 0.05, 0.1 + 0.05])
+    assert abs(out['energy_dark_MJ'][1] - 0.5*0.15*2500.0**2/1e6) < 1e-12
 
     e0 = 0.5*2.0*10e3**2/1e6
     for k in range(len(levels)):

@@ -59,7 +59,6 @@ import numpy as np
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
 from wmpl.MetSim.GUI import loadConstants, saveConstants, SimulationResults, LightCurveContainer
-from wmpl.MetSim.MetSimErosionCyTools import atmDensityPoly
 from wmpl.Utils.Pickling import loadPickle
 
 
@@ -649,11 +648,14 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
 
     const.dens_co = np.array(dens_co, dtype=np.float64)
     if atm_table is None:
+        const.atm_density_model = 'polynomial'
         const.atm_table_ht = None
         const.atm_table_log10_rho = None
     else:
+        const.atm_density_model = 'table'
         const.atm_table_ht = [float(h) for h in atm_table[0]]
         const.atm_table_log10_rho = [float(np.log10(rho)) for rho in atm_table[1]]
+    const.atm_density_info = None
     const.h_init = h_init
     const.v_init = v_init
     const.zenith_angle = zenith_angle
@@ -1330,8 +1332,9 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
     else:
         ht_tab, rho_tab = loadAtmosphereTable(planet['atm_csv'])
 
-    # Start height with the density of the Earth start height
-    rho_start = atmDensityPoly(const_earth.h_init, const_earth.dens_co)
+    # Start height with the density of the Earth start height, in the atmosphere of the Earth run (the density
+    #   table of the fit if it has one, otherwise its polynomial)
+    rho_start = MetSimErosionPlanet.atmDensity(const_earth.h_init, const_earth)
     h_init = heightForDensity(ht_tab, rho_tab, rho_start)
 
     dens_co, atm_fit = fitDensityPoly(ht_tab, rho_tab, h_init)
@@ -1454,6 +1457,7 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
 
     # Same run with the density polynomial instead of the table, to quantify the polynomial error
     const_poly = copy.deepcopy(const_planet)
+    const_poly.atm_density_model = 'polynomial'
     const_poly.atm_table_ht = None
     const_poly.atm_table_log10_rho = None
     results_poly = runSim(const_poly)
@@ -1466,8 +1470,8 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
             envelope_runs.append(('{:s} ({:.1f} km/s)'.format(label, const_env.v_init/1000), runSim(const_env)))
 
     # The height-equivalent standard MetSim constants must reproduce the nominal run exactly with the planetary
-    #   engine in height mode. The reference engine used by the MetSim GUI can only use the density polynomial
-    #   (and always the Earth gravity), so the difference to it is measured
+    #   engine in height mode. MetSimErosion, which the MetSim GUI runs, takes the density table but always the
+    #   Earth gravity, so the difference to it is measured
     const_equiv = heightEquivalentConstants(results_planet)
     results_equiv = runSim(const_equiv)
     equiv_identical = bool(np.array_equal(results_equiv.abs_magnitude, results_planet.abs_magnitude)

@@ -64,7 +64,7 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntry import PLANETS, MU_SUN, AU, setupStudy, planetConstants, buildPlanetConstants, runSim, \
     runSummary, entrySpeed, loadAtmosphereTable, extendAtmosphereDown, heightForDensity
-from wmpl.MetSim.MetSimErosionCyTools import atmDensityPoly
+import wmpl.MetSim.MetSimErosionPlanet as MetSimErosionPlanet
 
 
 # Outcomes of the main fragment at a ground elevation
@@ -536,7 +536,8 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
     reach it still ablating), 'dark' (left in the pieces whose ablation ended above the ground: they reach it in
     dark flight, their kinetic energy then being mostly deposited in the air), 'escaped' (carried out of the
     atmosphere by grazing pieces), 'untracked' (the rest: pieces lighter than const.record_min_mass reaching the
-    ground, and the part of the eroded mass left out by MetSim's grain discretisation).
+    ground, and the part of the mass of the dust entries and of the disruptions which MetSim's grain discretisation
+    leaves out, about 1e-4 of it). The grains still in the erosion bins of a piece go with it.
 
     Arguments:
         const: [Constants] Constants of the run.
@@ -560,14 +561,17 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
     m0 = const.m_init
     e0 = 0.5*const.m_init*const.v_init**2
 
+    def _mass(rec):
+        return rec['mass']*rec['n_grains'] + rec['mass_bins']
+
     def _ke(rec):
-        return 0.5*rec['mass']*rec['n_grains']*rec['velocity']**2
+        return 0.5*_mass(rec)*rec['velocity']**2
 
     out = {'{:s}_{:s}_{:s}'.format(q, f, u): np.zeros(len(levels)) for f in FATES
         for q, u in (('mass', 'kg'), ('energy', 'MJ'))}
 
     escaped = [rec for rec in term if rec['reason'] == 'escaped']
-    m_esc = sum(rec['mass_total'] for rec in escaped)
+    m_esc = sum(_mass(rec) for rec in escaped)
     e_esc = sum(_ke(rec) for rec in escaped)
 
     for k, level in enumerate(levels):
@@ -577,11 +581,11 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
         e_air = energy_above[kb] if kb < len(energy_above) else 0.0
 
         recs = crossings.get(level, [])
-        m_imp = sum(rec['mass']*rec['n_grains'] for rec in recs)
+        m_imp = sum(_mass(rec) for rec in recs)
         e_imp = sum(_ke(rec) for rec in recs)
 
         dark = [rec for rec in term if (rec['reason'] == 'v_kill') and (rec['height'] > level)]
-        m_dark = sum(rec['mass_total'] for rec in dark)
+        m_dark = sum(_mass(rec) for rec in dark)
         e_dark = sum(_ke(rec) for rec in dark)
 
         for fate, m, e in (('air', m_air, e_air), ('impact', m_imp, e_imp), ('dark', m_dark, e_dark),
@@ -734,7 +738,7 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
     zenith = np.arcsin(np.sqrt(rng.uniform(0, 1, n)))
     azimuth = rng.uniform(0, 2*np.pi, n)
 
-    rho_start = atmDensityPoly(study.const_earth.h_init, study.const_earth.dens_co)
+    rho_start = MetSimErosionPlanet.atmDensity(study.const_earth.h_init, study.const_earth)
 
     inputs = {key: np.zeros(n) for key in ('ls', 'r_au', 'v_inf_kms', 'h_init_km', 'v_init_kms', 'zenith_deg',
         'zenith_surface_deg', 'local_time_h', 'latitude_deg', 'subradiant_local_time_h', 'subradiant_latitude_deg')}
