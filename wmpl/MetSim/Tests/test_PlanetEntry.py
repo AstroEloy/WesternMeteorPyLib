@@ -297,15 +297,17 @@ def test_atmosphere_profile_columns_are_read_by_name():
 
 
 def test_height_for_density_refuses_values_outside_the_table():
-    """ A density outside the profile, or a profile whose density does not fall with height, is refused instead
-    of being clamped to the end of the table. """
+    """ Within the profile the height is interpolated; above its top it is extrapolated with the top segment (exact
+    for an exponential atmosphere) instead of being clamped to the top; a density above the bottom of the profile, or
+    a profile whose density does not fall with height, is refused. """
 
     ht = np.array([0.0, 10e3, 20e3])
     rho = 0.015*np.exp(-ht/11e3)
 
     assert abs(heightForDensity(ht, rho, 0.015*math.exp(-1.5)) - 16.5e3) < 1e-6
+    assert abs(heightForDensity(ht, rho, 0.015*math.exp(-25e3/11e3)) - 25e3) < 1e-6
 
-    for target, profile in ((1e-6, rho), (0.1, rho), (0.01, rho[[0, 2, 1]])):
+    for target, profile in ((0.1, rho), (0.01, rho[[0, 2, 1]])):
         try:
             heightForDensity(ht, profile, target)
             assert False, "{:g} must be refused".format(target)

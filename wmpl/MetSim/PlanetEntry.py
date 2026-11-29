@@ -577,14 +577,22 @@ def areaFractionAbove(hypsometry, ht):
 
 def heightForDensity(ht, rho, rho_target):
     """ Height at which the tabulated profile has the given density (log-linear interpolation). The density must
-    fall with height, and the target must be within the table. """
+    fall with height. Above the top of the table, the top segment is extrapolated (an exponential atmosphere, as
+    the simulation does), with a note; a density above the bottom of the table is refused. """
 
     if not np.all(np.diff(rho) < 0):
         raise ValueError("The density of the atmosphere profile does not fall with height everywhere")
 
-    if not (rho[-1] <= rho_target <= rho[0]):
-        raise ValueError("The density {:.3e} kg/m^3 is outside the atmosphere profile ({:.3e} to {:.3e} kg/m^3, "
-            "{:.1f} to {:.1f} km)".format(rho_target, rho[-1], rho[0], ht[0]/1000, ht[-1]/1000))
+    if rho_target > rho[0]:
+        raise ValueError("The density {:.3e} kg/m^3 is above the bottom of the atmosphere profile ({:.3e} kg/m^3 at "
+            "{:.1f} km)".format(rho_target, rho[0], ht[0]/1000))
+
+    if rho_target < rho[-1]:
+        slope = (ht[-1] - ht[-2])/(math.log10(rho[-1]) - math.log10(rho[-2]))
+        ht_target = float(ht[-1] + slope*(math.log10(rho_target) - math.log10(rho[-1])))
+        print("NOTE: the density {:.3e} kg/m^3 is above the top of the atmosphere profile ({:.1f} km), its height is "
+            "extrapolated exponentially to {:.1f} km".format(rho_target, ht[-1]/1000, ht_target/1000))
+        return ht_target
 
     # Density decreases with height, so interpolate on the reversed arrays
     return float(np.interp(np.log10(rho_target), np.log10(rho[::-1]), ht[::-1]))
