@@ -9,7 +9,8 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntry import PLANETS, encounterSpeedOpik, AU
 from wmpl.MetSim.PlanetEntryMonteCarlo import encounterStates, sampleEncounters, impactPoint, periodicInterp, \
-    terrainLevels, levelOutcomes, weightedQuantiles, OUTCOMES, depositionProfile, fateBudget, FATES
+    terrainLevels, levelOutcomes, weightedQuantiles, OUTCOMES, depositionProfile, fateBudget, FATES, \
+    singleRunDeposition
 
 
 def test_subradiant_local_time_cardinal_directions():
@@ -223,6 +224,43 @@ def test_encounters_are_drawn_by_their_rate():
     assert abs(out['pool']['v_inf_mean_unweighted_kms'] - np.mean(v_inf)/1000) < 1e-9
     assert abs(out['pool']['v_inf_mean_weighted_kms'] - out['pool']['v_inf_mean_unweighted_kms']) > 0.01
 
+def test_single_run_probability_over_the_surface():
+    """ The probability that pieces reach the ground still ablating over the surface, for one run, is the area of
+    the ground elevations which a piece reaches still ablating: the run records the arrival at all of them. """
+
+    import wmpl.MetSim.MetSimErosion as MetSimErosion
+    from wmpl.MetSim.GUI import FragmentationEntry
+    from wmpl.Utils.AtmosphereDensity import fitAtmPoly
+    from wmpl.Utils.TrajConversions import date2JD
+
+    const = MetSimErosion.Constants()
+    const.dt = 0.01
+    const.h_init = 180000.0
+    const.dens_co = fitAtmPoly(np.radians(45.3), np.radians(18.1), 15000, 180000.0, date2JD(2020, 4, 20, 16, 15, 0))
+    const.atm_density_model = 'polynomial'
+    const.P_0m = 1500
+    const.m_init = 1.0
+    const.rho = 2500
+    const.v_init = 15000
+    const.sigma = 0.005/1e6
+    const.zenith_angle = math.radians(45)
+    const.lum_eff_type = 7
+    const.erosion_on = False
+    const.disruption_on = False
+    const.v_kill = 2500
+    const.h_kill = 60000
+    const.record_terminated = True
+    const.fragmentation_on = False
+
+    # The main fragment of this fireball stops ablating at about 28 km
+    levels = np.array([70000.0, 45000.0, 30000.0, 20000.0])
+    weights = np.array([0.1, 0.2, 0.3, 0.4])
+    out = singleRunDeposition(const, ground=30000.0, levels=levels, level_weights=weights)
+
+    assert abs(out['p_impact_over_surface'] - (0.1 + 0.2 + 0.3)) < 1e-12
+    assert out['fate']['energy_impact_MJ'] > 0
+
+
 
 if __name__ == "__main__":
 
@@ -237,5 +275,6 @@ if __name__ == "__main__":
     test_weighted_quantiles()
     test_fate_budget_closes()
     test_encounters_are_drawn_by_their_rate()
+    test_single_run_probability_over_the_surface()
 
     print("All PlanetEntryMonteCarlo tests passed.")

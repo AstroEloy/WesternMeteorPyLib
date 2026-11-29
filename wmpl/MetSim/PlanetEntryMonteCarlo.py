@@ -643,6 +643,11 @@ def singleRunDeposition(const, ground=0.0, levels=None, level_weights=None):
     const = copy.deepcopy(const)
     const.deposition_bin = DEPOSITION_BIN
 
+    # Record the arrival at every ground elevation, down to the lowest one, as the Monte Carlo runs do
+    if levels is not None:
+        const.record_heights = [float(level) for level in levels]
+        const.h_kill = min(const.h_kill, float(np.min(levels)))
+
     with np.errstate(all='ignore'):
         results = runSim(const)
 
