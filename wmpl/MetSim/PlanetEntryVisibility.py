@@ -226,7 +226,7 @@ def runVisibility(results, h_init, zenith, radius, k_zeniths, scale_height, prof
 
     if profile:
 
-        # Cross-track profile: the observers closest to either side of the track, averaged over both sides
+        # Cross-track profile: the observers closest to either side of the track, the brighter of the two sides
         n_phi = len(np.unique(phi))
         side = np.argmin(np.abs(np.unique(phi) - np.pi/2)), np.argmin(np.abs(np.unique(phi) - 3*np.pi/2))
         s_u = np.unique(s)
