@@ -187,11 +187,16 @@ energy received since the beginning, `main_energy_per_area` and `main_energy_per
 `'density'`, and `trigger_value` is the value. The entry is performed on the first step at which the
 quantity reaches the value, whatever the height; if the value is never reached, the entry is never
 performed. Every entry performed records its height and the four quantities, so that a run on Earth gives
-the values that pin the same events on another planet. The triggers are kept in the JSON constants; the
-text fragmentation file of the GUI has no column for them.
+the values that pin the same events on another planet. One exception: an entry performed after the peak of
+the dynamic pressure, at a lower dynamic pressure, is performed by a dynamic pressure trigger as soon as the
+rising dynamic pressure reaches that value, i.e. earlier. With the ablation of MetSim (constant shape and
+density), the energy received per unit mass is a function of the energy received per unit area along a run,
+so the two energy triggers perform the entries at the same point. The triggers are kept in the JSON
+constants; the text fragmentation file of the GUI has no column for them, and a run in the GUI reads the
+entries from that file, which drops the triggers.
 
-For paths which reach the ground or leave the atmosphere, four options record what happens. None of them
-is on by default, and they do not change the run:
+For paths which reach the ground or leave the atmosphere, there are four options, none of them on by
+default. The first one stops fragments, the three records do not change the run:
 
 - `kill_escaped`: stops a fragment of a grazing path when it climbs back above the start height after the
   perigee of the straight path, where it has left the atmosphere. Otherwise it flies on.
@@ -201,10 +206,13 @@ is on by default, and they do not change the run:
 - `record_heights`: records the state of every fragment crossing these heights (e.g. ground elevations) in
   `height_crossings`, interpolated within the step, so that one run down to the lowest ground gives the
   arrival at every elevation.
-- `deposition_bin`: records the mass ablated and the kinetic energy lost per height bin in
-  `deposition_mass` and `deposition_energy`. What is deposited plus what the stopped fragments carry is the
-  initial mass and kinetic energy, plus the work of gravity, except that the grains of the dust entries and
-  of a disruption are made without the erosion bins and lose about 1e-4 of their mass.
+- `deposition_bin`: records, per height bin, the mass ablated (`deposition_mass`), the energy given to the
+  air (`deposition_energy`: the kinetic energy which the drag and the ablation take from the fragments, never
+  negative) and the work of gravity on the fragments (`deposition_gravity_work`). The initial mass is the
+  ablated mass plus the mass of the stopped fragments, and the initial kinetic energy plus the work of
+  gravity is the energy given to the air plus the kinetic energy of the stopped fragments, except that the
+  grains of the dust entries and of a disruption are made without the erosion bins and lose about 1e-4 of
+  their mass.
 
 The MetSim GUI cannot run another planet yet: when it opens constants with a trajectory, it fits the
 atmosphere of the Earth (MSIS) to the trajectory and converts the speed and the zenith angle to the ground

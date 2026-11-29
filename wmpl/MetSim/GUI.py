@@ -592,12 +592,14 @@ class WakeContainter(object):
 class FragmentationEntry(object):
     def __init__(self, frag_type, height, number, mass_percent, sigma, gamma, erosion_coeff, grain_mass_min, \
         grain_mass_max, mass_index, normalize_units=False, upward_only=None, trigger_quantity=None, \
-        trigger_value=None):
+        trigger_value=None, trigger_dyn_pressure=None):
         """ A container for every fragmentation entry. 
 
         trigger_quantity, trigger_value: Perform the entry when this quantity of the main fragment reaches the
             value, instead of at the height (see MetSimErosion.applyFragmentationEntries): 'dyn_pressure' (Pa),
             'energy_per_area' (J/m^2), 'energy_per_mass' (J/kg) or 'density' (kg/m^3). None by default.
+        trigger_dyn_pressure: A dynamic pressure trigger (Pa) as saved by earlier versions of the planetary
+            simulation, the same as trigger_quantity = 'dyn_pressure' with this trigger_value.
 
         normalize_units: [bool] Convert the units of sigma and erosion coeff from s^2 km^-2 to s^2 m^-2,
             and convert the height to meters from km.
@@ -696,6 +698,9 @@ class FragmentationEntry(object):
                 self.mass_index = None
 
         # Quantity of the main fragment, and its value, which trigger the entry instead of the height
+        if (trigger_quantity is None) and (trigger_dyn_pressure is not None):
+            trigger_quantity, trigger_value = 'dyn_pressure', trigger_dyn_pressure
+
         self.trigger_quantity = trigger_quantity
         self.trigger_value = None if trigger_value is None else float(trigger_value)
 
@@ -1730,6 +1735,8 @@ def loadConstants(sim_fit_json):
         print("NOTE: The constants were saved without atm_density_model, so the legacy polynomial " \
             "atmosphere is used to reproduce them. Set atm_density_model to 'table' for the tabulated MSIS " \
             "atmosphere.")
+        if const_json.get('atm_table_ht') is not None:
+            print("NOTE: The density table saved in the constants is not used.")
 
     if 'fragmentation_entries' in const_json:
 
@@ -1761,6 +1768,19 @@ def loadConstants(sim_fit_json):
 
 
 
+def _jsonValue(obj):
+    """ Convert an object which json cannot write: numpy numbers and arrays, and other objects by their
+    attributes. """
+
+    if isinstance(obj, np.generic):
+        return obj.item()
+
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+
+    return obj.__dict__
+
+
 def saveConstants(const, dir_path, file_name):
     """ Save the simulation constants to a JSON file.
 
@@ -1780,8 +1800,8 @@ def saveConstants(const, dir_path, file_name):
     if isinstance(const.dens_co, np.ndarray):
         const.dens_co = const.dens_co.tolist()
 
-    # Convert the density table and the wake PSFs to lists
-    for table_key in ['atm_table_ht', 'atm_table_log10_rho', 'wake_psf', 'wake_psf_weights']:
+    # Convert the density table, the wake PSFs and the recorded heights to lists
+    for table_key in ['atm_table_ht', 'atm_table_log10_rho', 'wake_psf', 'wake_psf_weights', 'record_heights']:
         if isinstance(getattr(const, table_key, None), np.ndarray):
             setattr(const, table_key, getattr(const, table_key).tolist())
 
@@ -1799,7 +1819,7 @@ def saveConstants(const, dir_path, file_name):
 
     file_path = os.path.join(dir_path, file_name)
     with open(file_path, 'w') as f:
-        json.dump(const, f, default=lambda o: o.__dict__, indent=4)
+        json.dump(const, f, default=_jsonValue, indent=4)
 
 
 def loadUSGInputFile(dir_path, usg_file):

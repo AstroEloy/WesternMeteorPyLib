@@ -13,6 +13,7 @@ from __future__ import print_function, division, absolute_import
 
 
 import math
+import numbers
 import sys
 
 import numpy as np
@@ -265,7 +266,8 @@ class Constants(object):
         ### Paths reaching the ground or leaving the atmosphere, and records of the run ###
 
         # Stop the fragments of a grazing path which climbed back above the start height after the perigee of
-        #   the straight path, i.e. which left the atmosphere (without this they fly on)
+        #   the straight path, i.e. which left the atmosphere (without this they fly on). This changes the run,
+        #   the records below do not
         self.kill_escaped = False
 
         # Record the fragments stopped with mass left (below v_kill, below h_kill, beyond len_kill, with a
@@ -275,12 +277,14 @@ class Constants(object):
 
         # Heights (m) at which the state of every fragment crossing them is recorded in height_crossings (e.g. the
         #   elevations of the ground), skipping fragments lighter than record_min_mass (kg, per grain). None for no
-        #   record
+        #   record. The run sorts them from the highest down
         self.record_heights = None
         self.record_min_mass = 0.0
 
-        # Height bin (m) of the record of the mass ablated and the kinetic energy lost by all fragments
-        #   (deposition_mass, deposition_energy), None for no record
+        # Height bin (m) of the record of the mass ablated by all fragments, the energy they gave to the air, and
+        #   the work of gravity on them (deposition_mass, deposition_energy, deposition_gravity_work), None for no
+        #   record. The grid of the record goes from one bin and one step of the initial speed below h_kill (or the
+        #   centre of the planet) to as much above the start height, and what falls outside goes to its end bins
         self.deposition_bin = None
 
         ### ###
@@ -290,12 +294,16 @@ class Constants(object):
         ### OUTPUT PARAMETERS ###
 
         # Records of the run (see the options above): the fragments stopped with mass left, the crossings of
-        #   the recorded heights, and the mass (kg) and the kinetic energy (J) deposited in every height bin (by
-        #   the bin index floor(height/deposition_bin))
+        #   the recorded heights, and in every height bin (by the bin index floor(height/deposition_bin)) the
+        #   ablated mass (kg), the energy given to the air (J: the kinetic energy which the drag and the ablation
+        #   take from the fragments, with that of the vapour) and the work of gravity on the fragments (J). The
+        #   initial kinetic energy plus the work of gravity is the energy given to the air plus the kinetic energy
+        #   which the stopped fragments keep
         self.terminated_fragments = []
         self.height_crossings = []
         self.deposition_mass = {}
         self.deposition_energy = {}
+        self.deposition_gravity_work = {}
 
         # Aerodynamic energy received by the main fragment since the beginning (Lambda = 1), per unit
         #   cross-section (J/m^2) and per unit mass (J/kg), which can trigger the fragmentation entries
@@ -1065,8 +1073,8 @@ def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
     Arguments:
         const: [Constants object] Simulation constants.
         frag: [Fragment object] Fragment after its last time step.
-        reason: [str] Why it is stopped: 'v_kill', 'h_kill', 'escaped' (it left the atmosphere), 'lum' or
-            'len_kill'. With h_kill at the ground, the 'h_kill' fragments hit the ground.
+        reason: [str] Why it is stopped, the first of: 'h_kill' (below h_kill, e.g. it hit the ground), 'v_kill'
+            (too slow), 'escaped' (it left the atmosphere), 'lum' (negative luminosity) or 'len_kill'.
         time: [float] Time of the state (s).
         mass_dropped: [float] Mass of the grains which end with the fragment (kg): the grains in its erosion bins
             and the mass it eroded in its last step, which are not released when a fragment is stopped.
@@ -1093,6 +1101,7 @@ def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
         'height': frag.h,
         'length': frag.length,
         'dyn_press': frag.dyn_press,
+        'lowest_height_crossed': getattr(frag, 'lowest_height_crossed', None),
         })
 
 
@@ -1100,6 +1109,10 @@ def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
 def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_start):
     """ Record the state of a fragment at a height of const.record_heights which it crossed downwards in the time
         step, interpolated linearly between the states at the beginning and after the integration of the step.
+        The mass is that of one grain the fragment stands for, mass_total that of all of them, and mass_bins that of
+        the grains in its erosion bins. The fragment keeps the lowest height it crossed (lowest_height_crossed),
+        which the fragments made from it later take over: if the ground were at a height the fragment crossed,
+        they would not exist.
 
     Arguments:
         const: [Constants object] Simulation constants, before the time of the step is added.
@@ -1116,6 +1129,12 @@ def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_star
     length = length_start + frac*(frag.length - length_start)
     velocity = v_start + frac*(frag.v - v_start)
 
+    mass = m_start + frac*(frag.m - m_start)
+
+    lowest = getattr(frag, 'lowest_height_crossed', None)
+    if (lowest is None) or (ht < lowest):
+        frag.lowest_height_crossed = ht
+
     const.height_crossings.append({
         'height': ht,
         'time': const.total_time + frac*const.dt,
@@ -1124,7 +1143,8 @@ def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_star
         'grain': frag.grain,
         'complex_id': frag.complex_id,
         'n_grains': frag.n_grains,
-        'mass': m_start + frac*(frag.m - m_start),
+        'mass': mass,
+        'mass_total': mass*frag.n_grains,
         'mass_bins': erosionBinMass(frag),
         'velocity': velocity,
         'length': length,
@@ -1136,9 +1156,9 @@ def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_star
 
 def depositionGrid(const):
     """ Make the grid of the record of the deposition (see Constants.deposition_bin): the index of the bin of its
-        first element, and the mass (kg) and the kinetic energy (J) of every bin, from below h_kill to above the
-        start height, by one time step of the initial speed and one bin. The fragment loop puts what falls outside
-        into the end bins.
+        first element, and the ablated mass (kg), the energy given to the air (J) and the work of gravity (J) of
+        every bin, from below h_kill (but not below the centre of the planet) to above the start height, by one time
+        step of the initial speed and one bin. The fragment loop puts what falls outside into the end bins.
 
     Arguments:
         const: [Constants object] Simulation constants.
@@ -1146,14 +1166,16 @@ def depositionGrid(const):
     Return:
         (k_first, deposition):
             - k_first: [int] Bin index floor(height/deposition_bin) of the first bin.
-            - deposition: [ndarray] Mass (row 0) and kinetic energy (row 1) of the bins.
+            - deposition: [ndarray] Mass (row 0), energy given to the air (row 1) and work of gravity (row 2) of the
+                bins.
     """
 
     margin = const.v_init*const.dt + const.deposition_bin
-    k_first = int(math.floor((const.h_kill - margin)/const.deposition_bin))
+    ht_bottom = max(const.h_kill, -const.r_earth) - margin
+    k_first = int(math.floor(ht_bottom/const.deposition_bin))
     k_last = int(math.floor((const.h_init + margin)/const.deposition_bin))
 
-    return k_first, np.zeros((2, k_last - k_first + 1))
+    return k_first, np.zeros((3, k_last - k_first + 1))
 
 
 
@@ -1240,7 +1262,11 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
     received since the beginning (Constants.main_energy_per_area and main_energy_per_mass), or 'density' (kg/m^3,
     the atmosphere density of the dynamic pressure). An entry whose value is never reached is never performed, e.g.
     an entry pinned to the dynamic pressure it had on Earth, on another planet. Every entry performed records the
-    height and the four quantities when it was performed, so that a run can be triggered again by any of them.
+    height and the four quantities when it was performed, so that a run can be triggered again by any of them;
+    except by the dynamic pressure for an entry performed after the peak of the dynamic pressure, which the
+    trigger performs as soon as the rising dynamic pressure reaches its value. The time of an entry
+    (frag_entry.time) is the beginning of the time step in which it was performed, its height, speed and the
+    quantities are those after the step.
 
     Arguments:
         const: [Constants object] Simulation constants.
@@ -1609,6 +1635,24 @@ def runSimulation(const, compute_wake=False):
                 setattr(frag_entry, name, None)
 
 
+    # Check the triggers of the fragmentation entries before the run
+    for frag_entry in const.fragmentation_entries:
+        trigger_quantity = getattr(frag_entry, 'trigger_quantity', None)
+        if trigger_quantity is not None:
+
+            if trigger_quantity not in TRIGGER_QUANTITIES:
+                raise ValueError("Unknown trigger quantity {:s}, use one of {:s}".format(repr(trigger_quantity), \
+                    ', '.join(TRIGGER_QUANTITIES)))
+
+            if not isinstance(getattr(frag_entry, 'trigger_value', None), numbers.Real):
+                raise ValueError("The fragmentation entry triggered by {:s} has no trigger_value".format( \
+                    trigger_quantity))
+
+    # Record the crossings of the heights from the highest down, so that a step which crosses several records
+    #   them in time order
+    if getattr(const, 'record_heights', None) is not None:
+        const.record_heights = sorted([float(ht) for ht in np.atleast_1d(const.record_heights)], reverse=True)
+
     # Reset the energy received by the main fragment and the records of the run
     const.main_energy_per_area = 0.0
     const.main_energy_per_mass = 0.0
@@ -1616,6 +1660,7 @@ def runSimulation(const, compute_wake=False):
     const.height_crossings = []
     const.deposition_mass = {}
     const.deposition_energy = {}
+    const.deposition_gravity_work = {}
 
     # Make the grid of the record of the deposition, which the fragment loop fills
     if getattr(const, 'deposition_bin', None):
@@ -1707,6 +1752,7 @@ def runSimulation(const, compute_wake=False):
         for i in np.nonzero(np.any(deposition != 0, axis=0))[0]:
             const.deposition_mass[k_first + int(i)] = float(deposition[0, i])
             const.deposition_energy[k_first + int(i)] = float(deposition[1, i])
+            const.deposition_gravity_work[k_first + int(i)] = float(deposition[2, i])
 
         const.deposition_grid = None
 

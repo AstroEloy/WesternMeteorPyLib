@@ -1484,7 +1484,7 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
     cdef double deposition_bin = 0.0
     cdef Py_ssize_t deposition_k_first = 0
     cdef Py_ssize_t k_bin, j
-    cdef double h_start, length_start, energy_area_step, mass_family, mass_ablated, mass_dropped
+    cdef double h_start, length_start, energy_area_step, mass_family, mass_ablated, mass_dropped, v_drag
     cdef bint escaped
     cdef str kill_reason
 
@@ -1637,10 +1637,12 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
                     hooks.recordHeightCrossing(const_obj, frag, record_heights[j], h_start, v_start, m_start, \
                         length_start)
 
-        # Record the mass ablated in the step and the kinetic energy lost, in the height bin of the middle of the
-        #   step: the energy is that of the fragment with the grains in its erosion bins, of which the ablated mass
+        # Record the mass ablated in the step, the energy given to the air and the work of gravity, in the height
+        #   bin of the middle of the step. The energy given to the air is the kinetic energy which the drag and the
+        #   ablation take from the fragment with the grains in its erosion bins (never negative): the ablated mass
         #   leaves at the speed at the beginning of the step, and everything else (the fragment, its bins and the
-        #   grains it releases in the step) goes on at the speed after the step
+        #   grains it releases in the step) goes on at the speed which the drag alone leaves. Gravity then changes
+        #   that speed to the speed after the step, which is its work
         if record_deposition:
 
             mass_family = frag.n_grains_double*m_start
@@ -1648,11 +1650,13 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
                 mass_family += hooks.erosionBinMass(frag)
 
             mass_ablated = -mass_loss_ablation*frag.n_grains_double
+            v_drag = v_start + velocity_change
 
             k_bin = <Py_ssize_t>floor(0.5*(h_start + frag.h)/deposition_bin) - deposition_k_first
             k_bin = min(max(k_bin, 0), deposition.shape[1] - 1)
             deposition[0, k_bin] += mass_ablated
-            deposition[1, k_bin] += 0.5*(mass_family*v_start*v_start - (mass_family - mass_ablated)*frag.v*frag.v)
+            deposition[1, k_bin] += 0.5*(mass_family*v_start*v_start - (mass_family - mass_ablated)*v_drag*v_drag)
+            deposition[2, k_bin] += 0.5*(mass_family - mass_ablated)*(frag.v*frag.v - v_drag*v_drag)
 
         # Take the luminous efficiency in the middle of the step, used to weight the efficiencies of the
         #   fragments in the output
@@ -1746,10 +1750,10 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
 
                     if record_terminated:
 
-                        if frag.v < v_kill:
-                            kill_reason = 'v_kill'
-                        elif frag.h < h_kill:
+                        if frag.h < h_kill:
                             kill_reason = 'h_kill'
+                        elif frag.v < v_kill:
+                            kill_reason = 'v_kill'
                         elif escaped:
                             kill_reason = 'escaped'
                         elif frag.lum < 0:
@@ -1760,12 +1764,14 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
                         hooks.recordTerminatedFragment(const_obj, frag, kill_reason, const_obj.total_time + dt, \
                             mass_dropped)
 
-                # The grains dropped by a fragment which ran out of mass, in a step in which the speed of the
-                #   vanishing remnant fell below v_kill, would ablate where it ended
+                # The grains dropped by a fragment which ran out of mass while it was stopped in the step (e.g.
+                #   the speed of the vanishing remnant fell below v_kill) would ablate where it ended, with their
+                #   kinetic energy
                 elif record_deposition and (mass_dropped > 0):
                     k_bin = <Py_ssize_t>floor(0.5*(h_start + frag.h)/deposition_bin) - deposition_k_first
                     k_bin = min(max(k_bin, 0), deposition.shape[1] - 1)
                     deposition[0, k_bin] += mass_dropped
+                    deposition[1, k_bin] += 0.5*mass_dropped*frag.v*frag.v
 
             # Deactivate the fragment, which releases the grains in its mass bins
             frag_children_all += hooks.killFragment(const_obj, frag, release_grains=release_grains)
