@@ -244,6 +244,42 @@ def test_run_visibility_area_and_profile_of_a_point_source():
                 assert abs(m - (mag + 5*math.log10(rng/1e5) + k*column/math.sin(el))) < 1e-9
 
 
+def test_orbital_view_ignores_the_flight_below_the_ground():
+    """ From orbit, the fireball is only seen above the ground: the steps below it (a run continued to the lowest
+    ground elevation) do not count in the durations. """
+
+    source = {'height_all': np.r_[np.full(10, 40e3), np.full(5, -1000.0)], 'mag_all': np.full(15, -8.0), 'dt': 0.05}
+
+    out = orbitalView(source, 30.0, 12e3, 400.0, 1.086, SCALE_HEIGHT)
+    assert abs(out['duration_brighter_than_+2_s'] - 10*0.05) < 1e-12
+
+    out = orbitalView(source, 30.0, 12e3, 400.0, 1.086, SCALE_HEIGHT, ground=-2000.0)
+    assert abs(out['duration_brighter_than_+2_s'] - 15*0.05) < 1e-12
+
+
+def test_detection_area_covers_a_long_grazing_path():
+    """ The ground observers reach as far as any light source is seen: two equal sources 1400 km apart on a grazing
+    path, each seen over its own cap, give twice the area of one cap at a faint limit. """
+
+    h_init = 250e3
+    zenith = math.asin((RADIUS + 100e3)/(RADIUS + h_init))
+    length_perigee = (RADIUS + h_init)*math.cos(zenith)
+
+    lengths = np.array([0.0, length_perigee - 700e3, length_perigee, length_perigee + 700e3])
+    heights = np.array([heightCurvature(h_init, zenith, l, RADIUS) for l in lengths])
+    results = SimpleNamespace(time_arr=np.arange(4)*0.1, brightest_length_arr=lengths, brightest_height_arr=heights,
+        abs_magnitude=np.array([20.0, -8.0, 20.0, -8.0]), const=SimpleNamespace(dt=0.1))
+
+    vis = runVisibility(results, h_init, zenith, RADIUS, [0.0], SCALE_HEIGHT)
+
+    theta = _centralAngleAtElevation(heights[1], math.radians(MIN_ELEVATION_DEG))
+    points = trackPoints(lengths[[1, 3]], h_init, zenith, RADIUS)
+    separation = math.acos(np.dot(points[0], points[1])/np.linalg.norm(points[0])/np.linalg.norm(points[1]))
+    assert separation > 2*theta, "The caps of the two sources must not overlap"
+
+    assert abs(vis['areas'][0][-1]/(2*_capArea(theta)) - 1) < 0.03
+
+
 
 if __name__ == "__main__":
 
@@ -255,5 +291,7 @@ if __name__ == "__main__":
     test_orbital_view_at_nadir()
     test_light_source_cuts_faint_steps_and_keeps_the_peak()
     test_run_visibility_area_and_profile_of_a_point_source()
+    test_orbital_view_ignores_the_flight_below_the_ground()
+    test_detection_area_covers_a_long_grazing_path()
 
     print("All PlanetEntryVisibility tests passed.")

@@ -177,9 +177,11 @@ def detectionArea(peak_mag, area, m_lims=M_LIMS):
     return np.array([np.sum(area[peak_mag <= m])/1e6 for m in m_lims])
 
 
-def orbitalView(source, zenith_local_deg, velocity, distance_km, k_zenith, scale_height, m_lims=(2.0, 4.0)):
+def orbitalView(source, zenith_local_deg, velocity, distance_km, k_zenith, scale_height, m_lims=(2.0, 4.0),
+    ground=0.0):
     """ Peak apparent magnitude, duration brighter than the limiting magnitudes, and angular speed at the peak,
-    seen from a spacecraft at the given distance from the fireball (nadir view).
+    seen from a spacecraft at the given distance from the fireball (nadir view), while the fireball is above the
+    ground.
 
     Arguments:
         source: [dict] From lightSource.
@@ -187,11 +189,16 @@ def orbitalView(source, zenith_local_deg, velocity, distance_km, k_zenith, scale
         velocity: [float] Speed at the peak (m/s).
         distance_km: [float] Distance from the spacecraft to the surface point under the fireball (km).
 
+    Keyword arguments:
+        m_lims: [tuple] Limiting magnitudes of the durations.
+        ground: [float] Height of the ground (m), the mean surface by default: the flight below it is not seen.
+
     """
 
-    rng = distance_km*1000 - source['height_all']
-    m_app = source['mag_all'] + 5*np.log10(rng/1e5) + k_zenith*np.exp(-np.maximum(source['height_all'], 0)
-        /scale_height)
+    above = source['height_all'] >= ground
+    height = source['height_all'][above]
+    rng = distance_km*1000 - height
+    m_app = source['mag_all'][above] + 5*np.log10(rng/1e5) + k_zenith*np.exp(-np.maximum(height, 0)/scale_height)
     k_peak = int(np.argmin(m_app))
 
     out = {'peak_apparent_mag': float(m_app[k_peak])}
@@ -218,7 +225,18 @@ def runVisibility(results, h_init, zenith, radius, k_zeniths, scale_height, prof
 
     points = trackPoints(source['length'], h_init, zenith, radius)
     k_peak = int(np.argmin(source['mag']))
-    observers, area, s, phi = groundObservers(radius, points[k_peak])
+
+    # Observers as far from the point under the peak as any light source can be seen above the minimum elevation
+    #   (at least the default 700 km, with 50 km to spare): the distance along the ground to the point under each
+    #   source, plus the distance at which a source at its height is at the minimum elevation
+    elev = math.radians(MIN_ELEVATION_DEG)
+    r_points = np.linalg.norm(points, axis=1)
+    u_peak = points[k_peak]/r_points[k_peak]
+    ang_under = np.arccos(np.clip(points @ u_peak/r_points, -1.0, 1.0))
+    ang_seen = np.arccos(np.clip(radius*math.cos(elev)/r_points, -1.0, 1.0)) - elev
+    s_max = max(700e3, radius*float(np.max(ang_under + np.maximum(ang_seen, 0.0))) + 50e3)
+
+    observers, area, s, phi = groundObservers(radius, points[k_peak], s_max=s_max)
 
     peak = peakApparentMagnitude(points, source['height'], source['mag'], observers, radius, k_zeniths,
         scale_height)

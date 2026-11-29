@@ -436,6 +436,15 @@ def terrainLevels(hypsometry, step=250.0):
 
 ### OUTCOMES ###
 
+def crossedLevel(rec, level):
+    """ True if the fragment of a record (or the fragment it was made from) crossed the ground elevation level: if
+    the ground were there, it would have hit it, so it does not end above it nor leave the atmosphere. """
+
+    lowest = rec.get('lowest_height_crossed')
+
+    return (lowest is not None) and (lowest <= level)
+
+
 def levelOutcomes(const, levels, min_piece_mass=MIN_PIECE_MASS):
     """ Outcome of the main fragment and the pieces at every ground elevation, from the records of a run.
 
@@ -503,7 +512,7 @@ def levelOutcomes(const, levels, min_piece_mass=MIN_PIECE_MASS):
         out['n_pieces_arrive'][k] = sum(rec['n_grains'] for rec in pieces)
         out['mass_pieces_arrive_kg'][k] = sum(rec['mass']*rec['n_grains'] for rec in pieces)
 
-        dark = [rec for rec in dark_pieces if rec['height'] > level]
+        dark = [rec for rec in dark_pieces if (rec['height'] > level) and (not crossedLevel(rec, level))]
         out['n_pieces_dark'][k] = sum(rec['n_grains'] for rec in dark)
         out['mass_pieces_dark_kg'][k] = sum(rec['mass']*rec['n_grains'] for rec in dark)
 
@@ -511,25 +520,25 @@ def levelOutcomes(const, levels, min_piece_mass=MIN_PIECE_MASS):
 
 
 def depositionProfile(const, ht_bottom, n_bins, bin_size=DEPOSITION_BIN):
-    """ Mass (kg) and kinetic energy (J) deposited per height bin of a run recorded with const.deposition_bin, on the
-    grid of n_bins bins starting at ht_bottom (a multiple of bin_size). Deposition outside the grid is added to the
-    first or last bin. """
+    """ Ablated mass (kg), energy given to the air (J) and work of gravity on the fragments (J) per height bin of a
+    run recorded with const.deposition_bin (see MetSimErosion.Constants), on the grid of n_bins bins starting at
+    ht_bottom (a multiple of bin_size). Deposition outside the grid is added to the first or last bin. """
 
     if abs(const.deposition_bin - bin_size) > 1e-9:
         raise ValueError("The run was recorded with a different deposition bin")
 
     k0 = int(round(ht_bottom/bin_size))
-    mass = np.zeros(n_bins)
-    energy = np.zeros(n_bins)
-    for k, val in const.deposition_mass.items():
-        mass[min(max(k - k0, 0), n_bins - 1)] += val
-    for k, val in const.deposition_energy.items():
-        energy[min(max(k - k0, 0), n_bins - 1)] += val
+    profiles = []
+    for record in (const.deposition_mass, const.deposition_energy, const.deposition_gravity_work):
+        profile = np.zeros(n_bins)
+        for k, val in record.items():
+            profile[min(max(k - k0, 0), n_bins - 1)] += val
+        profiles.append(profile)
 
-    return mass, energy
+    return tuple(profiles)
 
 
-def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITION_BIN):
+def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITION_BIN, dep_gravity=None):
     """ Where the initial mass and kinetic energy end up, for every ground elevation.
 
     Fates: 'air' (deposited in the atmosphere above the ground), 'impact' (carried to the ground by the pieces that
@@ -537,13 +546,20 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
     dark flight, their kinetic energy then being mostly deposited in the air), 'escaped' (carried out of the
     atmosphere by grazing pieces), 'untracked' (the rest: pieces lighter than const.record_min_mass reaching the
     ground, and the part of the mass of the dust entries and of the disruptions which MetSim's grain discretisation
-    leaves out, about 1e-4 of it). The grains still in the erosion bins of a piece go with it.
+    leaves out, about 1e-4 of it). The grains still in the erosion bins of a piece go with it. A piece which
+    crossed the ground elevation (or comes from one which did) hit the ground there, and is not counted as ending
+    above it or leaving the atmosphere. The energy is the entry kinetic energy plus the work of gravity above the
+    ground (energy_gravity_MJ, from dep_gravity), which the air also receives.
 
     Arguments:
         const: [Constants] Constants of the run.
         levels: [ndarray] Ground elevations (m), multiples of bin_size.
         dep_mass, dep_energy: [ndarray] From depositionProfile.
         ht_bottom: [float] Bottom of the deposition grid (m).
+
+    Keyword arguments:
+        bin_size: [float] Height bin of the deposition grid (m).
+        dep_gravity: [ndarray] Work of gravity per bin, from depositionProfile. None for none.
 
     Return:
         [dict] 'mass_<fate>_kg' and 'energy_<fate>_MJ' arrays over the levels.
@@ -552,6 +568,7 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
 
     mass_above = np.cumsum(dep_mass[::-1])[::-1]
     energy_above = np.cumsum(dep_energy[::-1])[::-1]
+    gravity_above = np.zeros(len(dep_mass)) if dep_gravity is None else np.cumsum(dep_gravity[::-1])[::-1]
 
     crossings = {}
     for rec in const.height_crossings:
@@ -569,22 +586,25 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
 
     out = {'{:s}_{:s}_{:s}'.format(q, f, u): np.zeros(len(levels)) for f in FATES
         for q, u in (('mass', 'kg'), ('energy', 'MJ'))}
-
-    escaped = [rec for rec in term if rec['reason'] == 'escaped']
-    m_esc = sum(_mass(rec) for rec in escaped)
-    e_esc = sum(_ke(rec) for rec in escaped)
+    out['energy_gravity_MJ'] = np.zeros(len(levels))
 
     for k, level in enumerate(levels):
 
         kb = int(round((level - ht_bottom)/bin_size))
         m_air = mass_above[kb] if kb < len(mass_above) else 0.0
         e_air = energy_above[kb] if kb < len(energy_above) else 0.0
+        e_gravity = gravity_above[kb] if kb < len(gravity_above) else 0.0
+
+        escaped = [rec for rec in term if (rec['reason'] == 'escaped') and (not crossedLevel(rec, level))]
+        m_esc = sum(_mass(rec) for rec in escaped)
+        e_esc = sum(_ke(rec) for rec in escaped)
 
         recs = crossings.get(level, [])
         m_imp = sum(_mass(rec) for rec in recs)
         e_imp = sum(_ke(rec) for rec in recs)
 
-        dark = [rec for rec in term if (rec['reason'] == 'v_kill') and (rec['height'] > level)]
+        dark = [rec for rec in term if (rec['reason'] == 'v_kill') and (rec['height'] > level)
+            and (not crossedLevel(rec, level))]
         m_dark = sum(_mass(rec) for rec in dark)
         e_dark = sum(_ke(rec) for rec in dark)
 
@@ -594,12 +614,13 @@ def fateBudget(const, levels, dep_mass, dep_energy, ht_bottom, bin_size=DEPOSITI
             out['energy_{:s}_MJ'.format(fate)][k] = e/1e6
 
         out['mass_untracked_kg'][k] = m0 - (m_air + m_imp + m_dark + m_esc)
-        out['energy_untracked_MJ'][k] = (e0 - (e_air + e_imp + e_dark + e_esc))/1e6
+        out['energy_untracked_MJ'][k] = (e0 + e_gravity - (e_air + e_imp + e_dark + e_esc))/1e6
+        out['energy_gravity_MJ'][k] = e_gravity/1e6
 
     return out
 
 
-def singleRunDeposition(const, ground=0.0):
+def singleRunDeposition(const, ground=0.0, levels=None, level_weights=None):
     """ Run one simulation with the deposition recorded, and return its deposition profile and the fates of the mass
     and energy at one ground elevation (e.g. the Earth reference or the nominal planet run).
 
@@ -608,10 +629,14 @@ def singleRunDeposition(const, ground=0.0):
 
     Keyword arguments:
         ground: [float] Ground elevation (m, a multiple of DEPOSITION_BIN).
+        levels, level_weights: [ndarray] Ground elevations recorded in the run and their area fractions (see
+            terrainLevels), for the probability that pieces reach the ground still ablating over the surface. None
+            for none.
 
     Return:
-        [dict] 'dep_bottom_m', 'dep_mass_kg', 'dep_energy_MJ' (per bin), 'fate' (fateBudget values at the ground,
-            scalars), 'm_init_kg', 'entry_energy_MJ'.
+        [dict] 'dep_bottom_m', 'dep_mass_kg', 'dep_energy_MJ', 'dep_gravity_MJ' (per bin), 'fate' (fateBudget
+            values at the ground, scalars), 'm_init_kg', 'entry_energy_MJ', 'p_impact_over_surface' (None without the
+            levels).
 
     """
 
@@ -623,16 +648,25 @@ def singleRunDeposition(const, ground=0.0):
 
     bottom = math.floor(min(const.h_kill, ground)/DEPOSITION_BIN)*DEPOSITION_BIN
     n_bins = int(math.ceil((const.h_init - bottom)/DEPOSITION_BIN)) + 1
-    dep_mass, dep_energy = depositionProfile(results.const, bottom, n_bins)
-    fate = fateBudget(results.const, np.array([float(ground)]), dep_mass, dep_energy, bottom)
+    dep_mass, dep_energy, dep_gravity = depositionProfile(results.const, bottom, n_bins)
+    fate = fateBudget(results.const, np.array([float(ground)]), dep_mass, dep_energy, bottom,
+        dep_gravity=dep_gravity)
+
+    p_impact = None
+    if levels is not None:
+        fate_levels = fateBudget(results.const, np.asarray(levels), dep_mass, dep_energy, bottom,
+            dep_gravity=dep_gravity)
+        p_impact = float(np.sum(np.asarray(level_weights)[fate_levels['energy_impact_MJ'] > 0]))
 
     return {
         'dep_bottom_m': bottom,
         'dep_mass_kg': dep_mass,
         'dep_energy_MJ': dep_energy/1e6,
+        'dep_gravity_MJ': dep_gravity/1e6,
         'fate': {key: float(val[0]) for key, val in fate.items()},
         'm_init_kg': float(const.m_init),
         'entry_energy_MJ': float(0.5*const.m_init*const.v_init**2/1e6),
+        'p_impact_over_surface': p_impact,
         }
 
 
@@ -702,8 +736,8 @@ def _runTask(task):
     out = levelOutcomes(results.const, levels)
 
     dep_bottom, dep_n = _WORKER['dep_grid']
-    dep_mass, dep_energy = depositionProfile(results.const, dep_bottom, dep_n)
-    out.update(fateBudget(results.const, levels, dep_mass, dep_energy, dep_bottom))
+    dep_mass, dep_energy, dep_gravity = depositionProfile(results.const, dep_bottom, dep_n)
+    out.update(fateBudget(results.const, levels, dep_mass, dep_energy, dep_bottom, dep_gravity=dep_gravity))
     out['dep_mass_kg'] = dep_mass.astype(np.float32)
     out['dep_energy_MJ'] = (dep_energy/1e6).astype(np.float32)
 
@@ -816,7 +850,8 @@ def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, l
         data[key] = np.array([out[key] for out in outputs], dtype=np.float64)
     data['main_reason'] = np.array([str(out['main_reason']) for out in outputs])
     for key in ('state', 'main_mass_kg', 'main_velocity_kms', 'main_impact_angle_deg', 'n_pieces_arrive',
-        'mass_pieces_arrive_kg', 'n_pieces_dark', 'mass_pieces_dark_kg', 'dep_mass_kg', 'dep_energy_MJ') \
+        'mass_pieces_arrive_kg', 'n_pieces_dark', 'mass_pieces_dark_kg', 'dep_mass_kg', 'dep_energy_MJ',
+        'energy_gravity_MJ') \
         + tuple('{:s}_{:s}_{:s}'.format(q, f, u) for f in FATES for q, u in (('mass', 'kg'), ('energy', 'MJ'))):
         data[key] = np.array([out[key] for out in outputs])
     data['dep_bottom_m'] = dep_bottom
@@ -951,6 +986,10 @@ def summarizeMonteCarlo(data):
             'energy_fraction': float(np.mean(data['energy_{:s}_MJ'.format(fate)].dot(w_lev)/entry_energy)),
             } for fate in FATES}
 
+        # The work of gravity adds to the entry kinetic energy (the energy fractions add up to 1 plus it)
+        if 'energy_gravity_MJ' in data:
+            out['gravity_work_fraction'] = float(np.mean(data['energy_gravity_MJ'].dot(w_lev)/entry_energy))
+
         nums = energyNumbers(data['dep_bottom_m'], data['dep_energy_MJ'], entry_energy)
         nums['entry_energy_MJ'] = entry_energy
         out['energy'] = {key: dict(zip(('p05', 'p16', 'p50', 'p84', 'p95'), weightedQuantiles(val, lum, quants)))
@@ -996,7 +1035,7 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
     fig, axes = plt.subplots(2, 2, figsize=(13, 9.5), gridspec_kw={'height_ratios': [1.6, 1]})
 
     for col, (key, xlabel) in enumerate((('dep_mass_kg', 'Mass ablated per km of height (kg/km)'),
-        ('dep_energy_MJ', 'Kinetic energy deposited per km of height (MJ/km)'))):
+        ('dep_energy_MJ', 'Energy given to the air per km of height (MJ/km)'))):
 
         ax = axes[0, col]
 
@@ -1074,7 +1113,7 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
     ax.set_ylim(-5, 70)
     ax.set_xlim(0, 1)
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: '{:.0f}%'.format(100*v)))
-    ax.set_xlabel('Fraction of the entry kinetic energy deposited below the height')
+    ax.set_xlabel('Energy given to the air below the height,\nas a fraction of the entry kinetic energy')
     ax.set_ylabel('Height (km)')
     _panelLabel(ax, 'd')
 
@@ -1109,7 +1148,8 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
         ('peak_dEdh_MJ_km', 'Peak energy deposition (MJ/km)'),
         ('peak_dEdh_ht_km', 'Height of the peak energy deposition (km)'),
         ('energy_below_20km_MJ', 'Energy deposited between the mean surface (Earth: sea level) and 20 km (MJ)'),
-        ('energy_air_fraction', 'Fraction of the entry energy deposited above the mean surface (Earth: sea level)'),
+        ('energy_air_fraction', 'Energy given to the air above the mean surface (Earth: sea level), as a fraction of '
+            'the entry kinetic energy (the work of gravity adds to it)'),
         ('impact_energy_MJ', 'Kinetic energy reaching the ground in pieces still ablating (MJ)'),
         ]
     with open(os.path.join(out_dir, 'table7_energy_deposition.csv'), 'w', newline='') as f:
@@ -1120,8 +1160,9 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
             mc_key = key
             writer.writerow([label, '{:.4g}'.format(single_e[key]), '{:.4g}'.format(single_n[key]),
                 _q(summary, mc_key), _q(summary_storm, mc_key)])
-        writer.writerow(['Probability that pieces reach the ground still ablating (whole surface)', '0', '1'
-            if single_n['impact_energy_MJ'] > 0 else '0', '{:.3f}'.format(summary['energy']['p_impact_over_surface']),
+        writer.writerow(['Probability that pieces reach the ground still ablating (whole surface)', '0',
+            '-' if nom.get('p_impact_over_surface') is None else '{:.3f}'.format(nom['p_impact_over_surface']),
+            '{:.3f}'.format(summary['energy']['p_impact_over_surface']),
             '' if summary_storm is None else '{:.3f}'.format(summary_storm['energy']['p_impact_over_surface'])])
         writer.writerow(['TNT equivalent: 1 kg TNT = {:.3f} MJ'.format(TNT_J_KG/1e6), '', '', '', ''])
         writer.writerow(['Monte Carlo quantiles over the runs (energy deposition) and over the runs and the surface '
@@ -1263,8 +1304,7 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     keep = w_lev > 0
     ax.stackplot(levels_km[keep][::-1], frac_lev[:, keep][:, ::-1], colors=[outcome_colors[o] for o in OUTCOMES],
         edgecolor='white', linewidth=0.3)
-    area = np.cumsum(w_lev[::-1])
-    band = (np.interp(0.025, area, levels_km[::-1]), np.interp(0.975, area, levels_km[::-1]))
+    band = [ht/1000 for ht in study.terrain['band_m']]
     for x in band:
         ax.axvline(x, color=COLOR_OBS, linestyle=':', linewidth=1.0)
     ax.axvline(0, color=COLOR_OBS, linestyle='-', linewidth=1.0)
@@ -1455,7 +1495,7 @@ if __name__ == "__main__":
     arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
     arg_parser.add_argument('--season', action='append', default=[],
-        help="'Ls|path|to_areoid': diurnal mean profile of a season (repeat).")
+        help="'Ls|path|to_areoid': profile of a season at the local time --season-local-time (repeat).")
     arg_parser.add_argument('--local-time', action='append', default=[],
         help="'LT|path|to_areoid': profile at a local time (h), all at one season (repeat).")
     arg_parser.add_argument('--lt-season', type=float, default=160.3,
@@ -1482,7 +1522,9 @@ if __name__ == "__main__":
         res_nom = runSim(planetConstants(study))
         summ_nom = runSummary(res_nom, study.mag_beg, study.mag_end)
     earth_dep = singleRunDeposition(study.const_earth, ground=0.0)
-    nominal_dep = singleRunDeposition(planetConstants(study), ground=0.0)
+    levels_nom, weights_nom = terrainLevels(study.terrain['hypsometry'])
+    nominal_dep = singleRunDeposition(planetConstants(study), ground=0.0, levels=levels_nom,
+        level_weights=weights_nom)
     nominal = {
         'earth_deposition': earth_dep,
         'deposition': nominal_dep,

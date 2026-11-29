@@ -45,7 +45,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker
 import matplotlib.transforms
 
-from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
+from wmpl.MetSim.PlanetEntry import PLANETS, setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
     entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 
@@ -278,7 +278,9 @@ def figAtmospheres(study, out_dir, compare=()):
     ht_ext_top = study.terrain['atm_extension']['ht_free_start_m'] if study.terrain else -np.inf
     mcd = ht_tab >= ht_ext_top
     ax_rho.plot(rho_tab[mcd], ht_tab[mcd]/1000, color=COLOR_PLANET, linewidth=1.8,
-        label='{:s}, MCD 6.2 at 0 N 0 E (used)'.format(planet))
+        label='{:s}, {:s} (used)'.format(planet, 'MCD 6.2 at 0 N 0 E'
+            if study.planet.get('atm_csv') == PLANETS.get(planet, {}).get('atm_csv')
+            else os.path.splitext(os.path.basename(study.planet['atm_csv']))[0]))
     if study.terrain:
         ext = ht_tab <= ht_ext_top
         ax_rho.plot(rho_tab[ext], ht_tab[ext]/1000, color=COLOR_PLANET, linewidth=1.8, linestyle=(0, (2, 1.5)),
@@ -368,7 +370,7 @@ def figEntrySpeed(study, out_dir):
         label='Fastest ({:.2f} km/s)'.format(v_hi.max()))
 
     ax.axhline(study.const_earth.v_init/1000, color=COLOR_EARTH, linewidth=1.8,
-        label='Earth, observed ({:.2f} km/s at {:.0f} km)'.format(study.const_earth.v_init/1000,
+        label='Earth, fit ({:.2f} km/s at {:.0f} km)'.format(study.const_earth.v_init/1000,
             study.const_earth.h_init/1000))
 
     q_p = planet['a']*(1 - planet['e'])
@@ -1031,11 +1033,14 @@ def makeFigureSet(study, out_dir, compare=(), zenith_grid=None, atm_variants=Non
             'max_main_dyn_pressure_kPa': summ['max_main_dyn_pressure_kPa'],
             'n_fragmentations': int(sum(entry.done for entry in res.const.fragmentation_entries)),
             'main_ablation_end_km': end['ablation_end_km'],
+            'main_final_mass_kg': end['mass_kg'],
+            'main_final_velocity_kms': end['velocity_kms'],
             }
 
+        # The Earth main fragment stops ablating in the air: its final state is in the main_final columns
         if name == 'Earth':
-            row.update({'main_mean_surface_fate': None, 'main_mean_surface_mass_kg': end['mass_kg'],
-                'main_mean_surface_velocity_kms': end['velocity_kms'], 'main_mean_surface_impact_angle_deg': None})
+            row.update({'main_mean_surface_fate': 'ablation ended above', 'main_mean_surface_mass_kg': None,
+                'main_mean_surface_velocity_kms': None, 'main_mean_surface_impact_angle_deg': None})
         else:
             at_mean = next(a for a in arrivalStates(res) if a['ground_m'] == 0.0)['main']
             row.update({

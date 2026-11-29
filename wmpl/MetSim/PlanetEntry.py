@@ -15,9 +15,17 @@ Entry conditions:
       speed assumes a circular planet orbit at the planet's semi-major axis (the approach of Vovk et al. 2026, the
       orbital routines are adapted from M. Vovk's Planet_Vel.py). The planet's orbital eccentricity is covered by an
       envelope: the encounter speed is computed at every heliocentric distance where both orbits can meet, with the
-      planet's real radial and transverse velocity, and the slowest and fastest cases are simulated as well.
+      planet's real radial and transverse velocity, and the slowest and fastest cases are simulated as well. The
+      envelope takes the encounter at a node of the meteoroid orbit (as for random orientations of the orbit),
+      while the nominal speed uses the real orientation, where the orbit crosses the planet's semi-major axis, off
+      the node for an inclined orbit: for orbits inclined by more than a few degrees the nominal speed can fall
+      outside the envelope, which is then reported.
     - Zenith angle: the observed Earth zenith angle is kept at the observed begin height (same convention as
       zenithAngleAtSimulationBegin on Earth), using the planet radius.
+    - The atmosphere of the planet does not rotate with it: the speed is the one relative to the planet's centre.
+      On Mars the rotation of the air (up to 0.24 km/s at the equator) would change the speed relative to the air
+      by up to that much, depending on the direction (for Winchcombe +-0.25 km/s moves the surface reached still
+      ablating by +-0.002, the arrival mass by +-2% and the peak by +-0.08 mag).
 
 Heights and terrain: planet heights are measured from the planet's mean surface. The atmosphere is referenced to the
 areoid (so it does not depend on the local ground), extended hydrostatically below its lowest point, and the
@@ -83,8 +91,9 @@ PLANETS = {
         # Gravitational parameter (m^3/s^2)
         'gm': 4.282837e13,
 
-        # Surface gravity (m/s^2)
-        'g0': 3.71,
+        # Surface gravity at the mean radius, GM/R^2 (m/s^2), as the simulation takes the gravity at a height
+        #   from it and the radius
+        'g0': 4.282837e13/3389.5e3**2,
 
         # Semi-major axis (AU) and eccentricity of the orbit
         'a': 1.523679,
@@ -226,8 +235,9 @@ def encounterSpeedCircular(a_au, e, incl, peri, node, r_planet_au):
 
     q, big_q = orbitRadialRange(a_au, e)
     if not (q <= r_planet_au <= big_q):
-        raise ValueError("The orbit (q = {:.4f} AU, Q = {:.4f} AU) does not cross {:.4f} AU".format(q, big_q,
-            r_planet_au))
+        raise ValueError("The orbit (q = {:.4f} AU, Q = {:.4f} AU) does not cross {:.4f} AU, the circular planet "
+            "orbit of the nominal speed; the planet can still meet it on its eccentric orbit (see "
+            "encounterSpeedEnvelope)".format(q, big_q, r_planet_au))
 
     p = a_au*(1 - e**2)
     nu = math.acos(np.clip((p/r_planet_au - 1)/e, -1.0, 1.0))
@@ -348,9 +358,10 @@ def earthEncounterCheck(orbit):
 ### ATMOSPHERE ###
 
 def loadAtmosphereTable(csv_path, return_all=False):
-    """ Load a height - density profile from a CSV file (first column height, second column density in kg/m^3,
-    optionally temperature and pressure columns named T_K and p_Pa). Lines starting with '#' are comments. Heights
-    are taken to be in km if the header says so or if they are all below 2000.
+    """ Load a height - density profile from a CSV file: the first column is the height, the density in kg/m^3 is
+    the column whose name starts with 'rho' (the second column if none does), and the temperature and the pressure
+    are the columns named T_K and p_Pa, if present. Lines starting with '#' are comments. Heights are taken to be
+    in km if the header says so or if they are all below 2000.
 
     Keyword arguments:
         return_all: [bool] Return a dict with 'ht', 'rho' and, if present, 'T' and 'p' instead of (ht, rho).
@@ -366,9 +377,12 @@ def loadAtmosphereTable(csv_path, return_all=False):
     reader = csv.reader(lines)
     header = [name.strip() for name in next(reader)]
 
-    # Height and density are the first two columns; temperature and pressure are read if present. Other columns
-    #   (e.g. the source URL of each point) are ignored
-    columns = [0, 1] + [header.index(name) for name in ('T_K', 'p_Pa') if name in header]
+    # The height is the first column, the other quantities are found by their names. Other columns (e.g. the
+    #   source URL of each point) are ignored
+    col_rho = next((i for i, name in enumerate(header) if name.lower().startswith('rho')), 1)
+    names = [('T', 'T_K'), ('p', 'p_Pa')]
+    names = [(key, header.index(name)) for key, name in names if name in header]
+    columns = [0, col_rho] + [i for _, i in names]
 
     rows = []
     for row in reader:
@@ -376,6 +390,10 @@ def loadAtmosphereTable(csv_path, return_all=False):
             rows.append([float(row[i]) for i in columns])
         except (ValueError, IndexError):
             continue
+
+    if not rows:
+        raise ValueError("The atmosphere profile {:s} has no data".format(csv_path))
+
     data = np.array(rows)
 
     ht = data[:, 0]
@@ -388,7 +406,7 @@ def loadAtmosphereTable(csv_path, return_all=False):
         return ht[order], data[order, 1]
 
     profile = {'ht': ht[order], 'rho': data[order, 1]}
-    for k, key in enumerate(('T', 'p')[:len(columns) - 2]):
+    for k, (key, _) in enumerate(names):
         profile[key] = data[order, 2 + k]
 
     return profile
@@ -403,9 +421,10 @@ def extendAtmosphereDown(profile, ht_bottom, g0, free_above=600.0, isothermal=Tr
     (isothermal, default) or follows the linear fit to the free atmosphere over fit_depth.
 
     For Mars (MCD 6.2, Ls 160, 0 N 0 E extended down, against the MCD profile of a site on the equator whose ground
-    is at -4.85 km), the isothermal extension matches the free atmosphere of the low site within -0.2 to +1.3%,
-    the extrapolated lapse rate only within +1.4 to +4.6%. The low site's own near-surface layer (its lowest
-    ~400 m, up to +14% denser) is not represented, as for any other ground elevation.
+    is at -4.85 km on the areoid), the isothermal extension matches the free atmosphere of the low site (-4.3 to
+    -1.0 km) within -1.3 to +0.3%, the extrapolated lapse rate (-2.3 K/km) only within -4.3 to -1.3%. The
+    near-surface layer of a site (its lowest ~500 m, at the ground +8% denser at the low site and +19% at a
+    Tharsis site whose ground is at +4.40 km) is not represented, as for any other ground elevation.
 
     Arguments:
         profile: [dict] From loadAtmosphereTable(..., return_all=True), with 'T' and 'p'.
@@ -460,11 +479,13 @@ def extendAtmosphereDown(profile, ht_bottom, g0, free_above=600.0, isothermal=Tr
     k = np.argmax(free)
     molar_mass = rho[k]*r_gas*temp[k]/press[k]
 
-    # Temperature: constant, or the linear fit to the free atmosphere
+    # Temperature: constant, or with the lapse rate of the linear fit to the free atmosphere, through the reference
+    #   point so that the density is continuous there
     if isothermal:
-        lapse, t_intercept = 0.0, temp[k]
+        lapse = 0.0
     else:
-        lapse, t_intercept = np.polyfit(ht[fit], temp[fit], 1)
+        lapse = np.polyfit(ht[fit], temp[fit], 1)[0]
+    t_intercept = temp[k] - lapse*ht[k]
 
     # Integrate the pressure downwards (dp/dz = -p*M*g/(R*T))
     ht_ext = np.arange(ht[k], ht_bottom - step, -step)[1:]
@@ -555,7 +576,15 @@ def areaFractionAbove(hypsometry, ht):
 
 
 def heightForDensity(ht, rho, rho_target):
-    """ Height at which the tabulated profile has the given density (log-linear interpolation). """
+    """ Height at which the tabulated profile has the given density (log-linear interpolation). The density must
+    fall with height, and the target must be within the table. """
+
+    if not np.all(np.diff(rho) < 0):
+        raise ValueError("The density of the atmosphere profile does not fall with height everywhere")
+
+    if not (rho[-1] <= rho_target <= rho[0]):
+        raise ValueError("The density {:.3e} kg/m^3 is outside the atmosphere profile ({:.3e} to {:.3e} kg/m^3, "
+            "{:.1f} to {:.1f} km)".format(rho_target, rho[-1], rho[0], ht[0]/1000, ht[-1]/1000))
 
     # Density decreases with height, so interpolate on the reversed arrays
     return float(np.interp(np.log10(rho_target), np.log10(rho[::-1]), ht[::-1]))
@@ -648,7 +677,7 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     """ Constants of the planet simulation: the Earth fit with the planet's atmosphere, geometry and entry
     conditions, and every fragmentation entry triggered by the dynamic pressure it had in the Earth run.
 
-    The simulation ends at h_kill (the ground, or the lowest ground elevation considered). The time step, P_0m,
+    The simulation ends at h_kill (the lowest ground elevation considered). The time step, P_0m,
     v_kill (end of ablation) and m_kill of the Earth fit are kept.
 
     Arguments:
@@ -664,7 +693,7 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     Keyword arguments:
         atm_table: [tuple] (heights in m, densities in kg/m^3) of the tabulated atmosphere used by the engine
             (log-linear interpolation). None to use the polynomial.
-        h_kill: [float] Bottom of the simulation (m): the ground, or the lowest ground elevation considered.
+        h_kill: [float] Bottom of the simulation (m): the lowest ground elevation considered.
         record_heights: [list] Ground elevations (m) at which the arrival state of every fragment is recorded.
         trigger: [str] Quantity of the main fragment that triggers every entry at its Earth value (see TRIGGERS):
             the dynamic pressure (default), the aerodynamic energy received per unit mass or per unit area, or the
@@ -699,6 +728,12 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     # Record the fragments which reach the ground or stop ablating, and stop those which leave the atmosphere
     const.record_terminated = True
     const.kill_escaped = True
+
+    # The motion is relative to the planet, without the rotation of the Earth of a fit made relative to the ground
+    #   (which SimulationResults would add to the speeds and lengths), and without the length limit of the Earth
+    #   path
+    const.v_rotation = 0.0
+    const.len_kill = -1.0
 
     # Clear the outputs of the Earth fit
     for attr in ('erosion_beg_vel', 'erosion_beg_mass', 'erosion_beg_dyn_press', 'mass_at_erosion_change',
@@ -800,7 +835,8 @@ def luminousSegment(results, mag_beg, mag_end):
 
     Return:
         [dict] begin_ht, end_ht (m), begin_time, end_time (s), luminous_at_bottom [bool] (still brighter than
-            mag_end within one step of h_kill - the ground on the planet). None values if never brighter.
+            mag_end within one step of h_kill - the lowest ground elevation considered on the planet). None values
+            if never brighter.
 
     """
 
@@ -941,7 +977,8 @@ def fragmentationTable(results_earth, results_planet):
             'type': entry_e.frag_type,
             'mass_percent': entry_e.mass_percent,
             'number': entry_e.number,
-            'earth_ht_km': entry_e.height/1000,
+            'earth_entry_ht_km': entry_e.height/1000,
+            'earth_ht_km': entry_e.fragmentation_height/1000 if entry_e.done else None,
             'earth_dyn_pressure_kPa': entry_e.dyn_pressure/1000 if entry_e.done else None,
             'earth_velocity_kms': entry_e.velocity/1000 if entry_e.done else None,
             'earth_parent_mass_kg': entry_e.parent_mass,
@@ -964,7 +1001,8 @@ def fragmentationTable(results_earth, results_planet):
 
 def terminalSummary(results, min_piece_mass=1e-3):
     """ Final state of the main fragment and of all fragments terminated with mass left, grouped by the reason
-    (h_kill: reached the bottom of the simulation - the ground on the planet; v_kill: ablation stopped in the air,
+    (h_kill: reached the bottom of the simulation - the lowest ground elevation on the planet; v_kill: ablation
+    stopped in the air,
     dark flight follows).
 
     Keyword arguments:
@@ -1441,7 +1479,13 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
         'v_entry_envelope_kms': [_vEntry(env['v_inf_min'])/1000, _vEntry(env['v_inf_max'])/1000],
         'zenith_angle_deg': math.degrees(zenith_angle),
         'h_init_km': h_init/1000,
+        'nominal_inside_envelope': bool(env['v_inf_min'] <= v_inf_nominal <= env['v_inf_max']),
         }
+
+    if not kinematics['nominal_inside_envelope']:
+        print("WARNING: the nominal encounter speed ({:.2f} km/s, at the crossing of the semi-major axis of the planet)"
+            " is outside the envelope of the encounters at a node ({:.2f}-{:.2f} km/s): the orbit is inclined".format(
+            v_inf_nominal/1000, env['v_inf_min']/1000, env['v_inf_max']/1000))
 
     ### ###
 
@@ -1490,7 +1534,7 @@ def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True, trigge
 
 
 def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv=None, output_dir=None,
-    envelope=True):
+    envelope=True, atm_to_areoid=0.0):
     """ Earth run and validation, planet runs (nominal and speed envelope), outputs.
 
     Arguments:
@@ -1503,6 +1547,8 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
         atm_csv: [str] Atmosphere profile, overrides the planet default.
         output_dir: [str] Output directory, <json dir>/<planet>_entry by default.
         envelope: [bool] Also simulate the slowest and fastest encounter speeds.
+        atm_to_areoid: [float] Added to the heights of the atmosphere profile to get heights above the areoid (m),
+            e.g. the ground elevation of its location for a profile of heights above the local surface.
 
     Return:
         summary: [dict]
@@ -1512,7 +1558,8 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
     import matplotlib
     matplotlib.use('Agg')
 
-    study = setupStudy(json_path, pickle_path, lc_path=lc_path, planet_name=planet_name, atm_csv=atm_csv)
+    study = setupStudy(json_path, pickle_path, lc_path=lc_path, planet_name=planet_name, atm_csv=atm_csv,
+        atm_to_areoid=atm_to_areoid)
 
     if output_dir is None:
         output_dir = os.path.join(os.path.dirname(os.path.abspath(json_path)), planet_name.lower() + '_entry')
@@ -1639,8 +1686,9 @@ def printSummary(summary):
 
     print()
     print("EARTH VALIDATION")
-    print("  Stored vs recomputed fragmentation dynamic pressures: max rel. diff = {:.2e}".format(
-        val['dyn_pressure_json_vs_run_max_rel_diff']))
+    print("  Stored vs recomputed fragmentation dynamic pressures: max rel. diff = {:s}".format(
+        '-' if val['dyn_pressure_json_vs_run_max_rel_diff'] is None
+        else '{:.2e}'.format(val['dyn_pressure_json_vs_run_max_rel_diff'])))
     if val['entries_after_dyn_pressure_peak']:
         print("  WARNING: entries {:s} were performed after the dynamic pressure peak on Earth; triggered by the "
             "dynamic pressure, they fire before the peak on the planet".format(
@@ -1678,7 +1726,7 @@ def printSummary(summary):
     print("FRAGMENTATION (Earth -> {:s} nominal)".format(planet))
     for row in summary['fragmentation']:
         if row['earth_dyn_pressure_kPa'] is None:
-            earth = "{:6.2f} km (not performed on Earth)".format(row['earth_ht_km'])
+            earth = "{:6.2f} km (not performed on Earth)".format(row['earth_entry_ht_km'])
         else:
             earth = "{:6.2f} km {:7.1f} kPa".format(row['earth_ht_km'], row['earth_dyn_pressure_kPa'])
         if row['planet_performed']:
@@ -1702,7 +1750,7 @@ def printSummary(summary):
             _formatKm(res['end_ht_km']), _formatKm(res['begin_ht_km_dM2.5']), _formatKm(res['end_ht_km_dM2.5']),
             res['max_main_dyn_pressure_kPa'],
             res['max_main_dyn_pressure_ht_km'], res['last_step_ht_km'], res['last_step_velocity_kms'],
-            res['last_step_abs_mag'], '  (luminous down to the ground)' if res['luminous_at_bottom'] else ''))
+            res['last_step_abs_mag'], '  (luminous down to the lowest ground)' if res['luminous_at_bottom'] else ''))
 
     print()
     for name, key in (('Earth', 'terminal_earth'), (planet + ' nominal', 'terminal_planet_nominal')):
@@ -1733,13 +1781,17 @@ if __name__ == "__main__":
     arg_parser.add_argument('--lc', default=None, help="Light curve CSV used for the fit (optional).")
     arg_parser.add_argument('--planet', default='Mars', choices=sorted(PLANETS.keys()))
     arg_parser.add_argument('--atm', default=None, help="Atmosphere profile CSV (height, density), overrides the "
-        "planet default.")
+        "planet default. Its heights are taken as heights above the areoid, see --atm-to-areoid.")
+    arg_parser.add_argument('--atm-to-areoid', type=float, default=0.0, help="Added to the heights of the --atm "
+        "profile to get heights above the areoid (m), e.g. the ground elevation of its location for heights above "
+        "the local surface. 0 by default.")
     arg_parser.add_argument('--out', default=None, help="Output directory.")
     arg_parser.add_argument('--no-envelope', action='store_true', help="Skip the speed envelope runs.")
 
     cml_args = arg_parser.parse_args()
 
     summary = runPlanetEntry(cml_args.json, cml_args.pickle, lc_path=cml_args.lc, planet_name=cml_args.planet,
-        atm_csv=cml_args.atm, output_dir=cml_args.out, envelope=not cml_args.no_envelope)
+        atm_csv=cml_args.atm, output_dir=cml_args.out, envelope=not cml_args.no_envelope,
+        atm_to_areoid=cml_args.atm_to_areoid)
 
     printSummary(summary)

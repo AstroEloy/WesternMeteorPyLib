@@ -240,6 +240,134 @@ def test_planet_constants_reload_with_their_triggers():
     assert const_loaded.fragmentation_entries[1].trigger_quantity == 'energy_per_mass'
     assert const_loaded.fragmentation_entries[1].trigger_value == 2.5e6
 
+def test_planet_constants_drop_the_earth_rotation_and_path_limit():
+    """ The planet run is relative to the planet: the rotation of the Earth of a fit made relative to the ground and
+    the length limit of the Earth path are not kept. """
+
+    import wmpl.MetSim.MetSimErosion as MetSimErosion
+    from wmpl.MetSim.PlanetEntry import buildPlanetConstants, PLANETS
+
+    const_earth = MetSimErosion.Constants()
+    const_earth.v_rotation = 250.0
+    const_earth.len_kill = 300e3
+    results_earth = SimpleNamespace(const=SimpleNamespace(fragmentation_entries=[]))
+
+    const = buildPlanetConstants(const_earth, results_earth, PLANETS['Mars'], const_earth.dens_co, 140e3, 15e3,
+        0.8)
+
+    assert const.v_rotation == 0.0
+    assert const.len_kill <= 0
+    assert abs(const.G0 - PLANETS['Mars']['gm']/PLANETS['Mars']['radius']**2) < 1e-12
+
+
+def test_atmosphere_profile_columns_are_read_by_name():
+    """ The density, temperature and pressure columns are found by their names, whatever their order; a pressure
+    without a temperature stays a pressure; a file without data is refused. """
+
+    import os
+    import shutil
+    import tempfile
+
+    from wmpl.MetSim.PlanetEntry import loadAtmosphereTable
+
+    dir_path = tempfile.mkdtemp()
+    try:
+        def _write(name, text):
+            path = os.path.join(dir_path, name)
+            with open(path, 'w') as f:
+                f.write(text)
+            return path
+
+        prof = loadAtmosphereTable(_write('a.csv', "alt_m,T_K,rho_kg_m3,p_Pa\n0,210,0.015,600\n1000,209,0.014,550\n"),
+            return_all=True)
+        assert list(prof['rho']) == [0.015, 0.014] and list(prof['T']) == [210, 209] and list(prof['p']) == [600, 550]
+
+        prof = loadAtmosphereTable(_write('b.csv', "alt_m,rho_kg_m3,p_Pa\n0,0.015,600\n1000,0.014,550\n"),
+            return_all=True)
+        assert ('T' not in prof) and list(prof['p']) == [600, 550]
+
+        try:
+            loadAtmosphereTable(_write('c.csv', "# nothing\nalt_m,rho_kg_m3\n"))
+            assert False, "A profile without data must be refused"
+        except ValueError:
+            pass
+
+    finally:
+        shutil.rmtree(dir_path)
+
+
+def test_height_for_density_refuses_values_outside_the_table():
+    """ A density outside the profile, or a profile whose density does not fall with height, is refused instead
+    of being clamped to the end of the table. """
+
+    ht = np.array([0.0, 10e3, 20e3])
+    rho = 0.015*np.exp(-ht/11e3)
+
+    assert abs(heightForDensity(ht, rho, 0.015*math.exp(-1.5)) - 16.5e3) < 1e-6
+
+    for target, profile in ((1e-6, rho), (0.1, rho), (0.01, rho[[0, 2, 1]])):
+        try:
+            heightForDensity(ht, profile, target)
+            assert False, "{:g} must be refused".format(target)
+        except ValueError:
+            pass
+
+
+def test_lapse_rate_extension_is_continuous():
+    """ With a lapse rate, the temperature of the extension starts from the temperature of the reference point, so
+    that the density follows hydrostatic equilibrium across it, even when the free atmosphere is not exactly linear
+    in temperature. """
+
+    r_gas, molar_mass, g0 = 8.314462618, 0.0434, 3.7
+    ht = np.arange(0.0, 12000.1, 500.0)
+    temp = 230.0 - 2.5e-3*ht + 2e-7*(ht - 6000.0)**2
+
+    # Hydrostatic pressure of that temperature profile
+    press = [600.0]
+    for k in range(1, len(ht)):
+        t_mid = 0.5*(temp[k] + temp[k - 1])
+        press.append(press[-1]*math.exp(-molar_mass*g0*(ht[k] - ht[k - 1])/(r_gas*t_mid)))
+    press = np.array(press)
+    rho = press*molar_mass/(r_gas*temp)
+
+    profile = {'ht': ht, 'rho': rho, 'T': temp, 'p': press}
+    ht_ext, rho_ext, info = extendAtmosphereDown(profile, -3000.0, g0, free_above=600.0, isothermal=False)
+
+    # The first point below the reference point is one step of hydrostatic equilibrium away from it
+    k_ref = int(np.argmin(np.abs(ht_ext - info['ht_free_start_m'])))
+    k_ref_tab = int(np.argmin(np.abs(ht - info['ht_free_start_m'])))
+    t_below = temp[k_ref_tab] + info['lapse_rate_K_per_km']/1000*(ht_ext[k_ref - 1] - ht_ext[k_ref])
+    p_below = press[k_ref_tab]*math.exp(-molar_mass*g0*(ht_ext[k_ref - 1] - ht_ext[k_ref])
+        /(r_gas*0.5*(temp[k_ref_tab] + t_below)))
+    assert abs(rho_ext[k_ref - 1]/(p_below*molar_mass/(r_gas*t_below)) - 1) < 1e-3
+
+
+def test_envelope_matches_the_speeds_from_the_true_anomaly():
+    """ The envelope over an eccentric planet orbit: at every distance, its slowest and fastest encounters are the
+    combinations of the radial and transverse velocities of the two orbits, here taken from the true anomaly
+    (v_r = sqrt(mu/p)*e*sin(nu), v_t = sqrt(mu*p)/r) instead of the energy. """
+
+    from wmpl.MetSim.PlanetEntry import MU_SUN, AU
+
+    a, e, incl, a_p, e_p = 2.65, 0.63, math.radians(8.0), 1.523679, 0.0934
+    env = encounterSpeedEnvelope(a, e, incl, a_p, e_p, n_points=9)
+
+    def _velocities(a_au, ecc, r_au):
+        p = a_au*AU*(1 - ecc**2)
+        nu = math.acos(min(1.0, max(-1.0, (p/(r_au*AU) - 1)/ecc)))
+        return math.sqrt(MU_SUN/p)*ecc*math.sin(nu), math.sqrt(MU_SUN*p)/(r_au*AU)
+
+    for r_au, v_min, v_max in zip(env['r_au'], env['v_inf_min_arr'], env['v_inf_max_arr']):
+        vr, vt = _velocities(a, e, r_au)
+        vr_p, vt_p = _velocities(a_p, e_p, r_au)
+        speeds = [math.sqrt((s_m*vr - s_p*vr_p)**2 + (vt*math.cos(incl) - vt_p)**2 + (vt*math.sin(incl))**2)
+            for s_m in (1, -1) for s_p in (1, -1)]
+        assert abs(min(speeds)/v_min - 1) < 1e-6 and abs(max(speeds)/v_max - 1) < 1e-6
+
+    # The eccentricity of the planet matters: the envelope is wider than the Opik speed alone
+    assert env['v_inf_max'] - env['v_inf_min'] > 2000
+
+
 
 if __name__ == "__main__":
 
@@ -257,5 +385,10 @@ if __name__ == "__main__":
     test_entries_after_the_dyn_pressure_peak()
     test_main_end_of_a_fragment_that_ablated_away()
     test_planet_constants_reload_with_their_triggers()
+    test_planet_constants_drop_the_earth_rotation_and_path_limit()
+    test_atmosphere_profile_columns_are_read_by_name()
+    test_height_for_density_refuses_values_outside_the_table()
+    test_lapse_rate_extension_is_continuous()
+    test_envelope_matches_the_speeds_from_the_true_anomaly()
 
     print("All PlanetEntry tests passed.")

@@ -106,27 +106,39 @@ def test_terrain_levels_cover_the_surface():
 
 
 def test_level_outcomes():
-    """ Main fragment arriving above 1 km, dark flight below its ablation end at 1 km, and pieces counted. """
+    """ Main fragment arriving above 1.2 km and ending its ablation at 1.2 km (dark flight below), a main fragment
+    which ablated away, pieces counted, and a piece which crossed a level not counted as ending above it. """
 
     levels = np.array([2000.0, 1500.0, 1000.0, 500.0])
 
-    def _rec(height, mass, main, n=1, velocity=3000.0):
+    def _rec(height, mass, main, n=1, velocity=3000.0, lowest=None):
         return {'height': height, 'mass': mass, 'main': main, 'n_grains': n, 'velocity': velocity,
-            'zenith_angle_local': math.radians(40.0)}
+            'zenith_angle_local': math.radians(40.0), 'lowest_height_crossed': lowest}
 
     const = SimpleNamespace(
-        terminated_fragments=[dict(_rec(1000.0, 0.4, True, velocity=2490.0), reason='v_kill'),
-            dict(_rec(1800.0, 0.01, False, n=3, velocity=2490.0), reason='v_kill')],
+        terminated_fragments=[dict(_rec(1200.0, 0.4, True, velocity=2490.0, lowest=1500.0), reason='v_kill'),
+            dict(_rec(1800.0, 0.01, False, n=3, velocity=2490.0), reason='v_kill'),
+            dict(_rec(2200.0, 0.02, False, velocity=2490.0, lowest=2000.0), reason='v_kill')],
         height_crossings=[_rec(2000.0, 0.5, True), _rec(1500.0, 0.45, True), _rec(2000.0, 0.02, False, n=3),
             _rec(2000.0, 0.0005, False, n=10)],
         )
 
     out = levelOutcomes(const, levels)
-    assert [OUTCOMES[s] for s in out['state']] == ['arrives', 'arrives', 'ablated', 'dark']
+    assert [OUTCOMES[s] for s in out['state']] == ['arrives', 'arrives', 'dark', 'dark']
     assert out['main_reason'] == 'v_kill'
     assert abs(out['main_mass_kg'][3] - 0.4) < 1e-12 and abs(out['main_impact_angle_deg'][0] - 50) < 1e-9
     assert list(out['n_pieces_arrive']) == [4, 1, 0, 0]
-    assert list(out['n_pieces_dark']) == [0, 3, 3, 4]
+
+    # Dark pieces (the main fragment among them): the piece which ended at 2.2 km had crossed 2 km (e.g. a grazing
+    #   piece climbing back), so it is not one at 2 km, as it hit that ground, but it is at the lower elevations,
+    #   which it never crossed
+    assert list(out['n_pieces_dark']) == [0, 3 + 1, 3 + 1 + 1, 3 + 1 + 1]
+
+    # A main fragment which ablated away has no record
+    const.terminated_fragments = []
+    const.height_crossings = [_rec(2000.0, 0.5, True)]
+    out = levelOutcomes(const, levels)
+    assert [OUTCOMES[s] for s in out['state']] == ['arrives', 'ablated', 'ablated', 'ablated']
 
     # A main fragment that leaves the atmosphere
     const.terminated_fragments = [dict(_rec(140e3, 12.0, True, velocity=15e3), reason='escaped')]
@@ -143,9 +155,10 @@ def test_weighted_quantiles():
 
 
 def test_fate_budget_closes():
-    """ Deposited, impacting, dark flight and escaped mass and energy, plus the untracked rest, give the initial
-    values at every ground elevation; the deposition below the ground is not counted as deposited, and the grains
-    in the erosion bins of a piece go with it. """
+    """ Deposited, impacting, dark flight and escaped mass and energy at every ground elevation, each with its
+    expected value, and the untracked rest closing the budget of the initial mass and of the entry kinetic energy
+    plus the work of gravity; the deposition below the ground is not counted as deposited, the grains in the
+    erosion bins of a piece go with it, and a piece which crossed a ground elevation does not end above it. """
 
     levels = np.array([1000.0, 500.0, 0.0])
     bin_size = 250.0
@@ -153,26 +166,62 @@ def test_fate_budget_closes():
     const = SimpleNamespace(m_init=2.0, v_init=10e3, deposition_bin=bin_size,
         deposition_mass={-1: 0.1, 0: 0.2, 1: 0.3, 2: 0.4, 3: 0.5, 40: 0.2},
         deposition_energy={-1: 1e6, 0: 2e6, 1: 3e6, 2: 4e6, 3: 5e6, 40: 80e6},
-        terminated_fragments=[{'reason': 'v_kill', 'height': 600.0, 'mass': 0.05, 'mass_total': 0.1, 'n_grains': 2,
-            'mass_bins': 0.05, 'velocity': 2500.0, 'main': False}],
+        deposition_gravity_work={0: 0.5e6, 2: 0.25e6, 40: 1e6},
+        terminated_fragments=[
+            {'reason': 'v_kill', 'height': 600.0, 'mass': 0.05, 'mass_total': 0.1, 'n_grains': 2, 'mass_bins': 0.05,
+                'velocity': 2500.0, 'main': False},
+            {'reason': 'v_kill', 'height': 1200.0, 'mass': 0.03, 'mass_total': 0.03, 'n_grains': 1, 'mass_bins': 0.0,
+                'velocity': 2000.0, 'main': False, 'lowest_height_crossed': 1000.0}],
         height_crossings=[{'height': 1000.0, 'mass': 0.3, 'n_grains': 1, 'mass_bins': 0.1, 'velocity': 4000.0},
             {'height': 0.0, 'mass': 0.2, 'n_grains': 1, 'mass_bins': 0.0, 'velocity': 3000.0}])
 
-    dep_mass, dep_energy = depositionProfile(const, -500.0, 60, bin_size=bin_size)
-    assert abs(np.sum(dep_mass) - 1.7) < 1e-12
+    dep_mass, dep_energy, dep_gravity = depositionProfile(const, -500.0, 60, bin_size=bin_size)
+    assert abs(np.sum(dep_mass) - 1.7) < 1e-12 and abs(np.sum(dep_gravity) - 1.75e6) < 1e-6
 
-    out = fateBudget(const, levels, dep_mass, dep_energy, -500.0, bin_size=bin_size)
+    out = fateBudget(const, levels, dep_mass, dep_energy, -500.0, bin_size=bin_size, dep_gravity=dep_gravity)
 
-    # Above 1000 m: bins 4 and up (0.2 kg); above 0 m: bins 0 and up (1.6 kg)
+    # Above 1000 m: bins 4 and up; above 0 m: bins 0 and up
     assert np.allclose(out['mass_air_kg'], [0.2, 0.2 + 0.5 + 0.4, 1.6])
+    assert np.allclose(out['energy_air_MJ'], [80.0, 89.0, 94.0])
+    assert np.allclose(out['energy_gravity_MJ'], [1.0, 1.25, 1.75])
     assert np.allclose(out['mass_impact_kg'], [0.3 + 0.1, 0.0, 0.2])
-    assert np.allclose(out['mass_dark_kg'], [0.0, 0.1 + 0.05, 0.1 + 0.05])
-    assert abs(out['energy_dark_MJ'][1] - 0.5*0.15*2500.0**2/1e6) < 1e-12
+    assert np.allclose(out['energy_impact_MJ'], [0.5*0.4*4000.0**2/1e6, 0.0, 0.5*0.2*3000.0**2/1e6])
+
+    # The piece which ended at 1200 m had crossed 1000 m, so at 1000 m it hit the ground, it is not a dark piece
+    assert np.allclose(out['mass_dark_kg'], [0.0, 0.15 + 0.03, 0.15 + 0.03])
+    assert abs(out['energy_dark_MJ'][1] - (0.5*0.15*2500.0**2 + 0.5*0.03*2000.0**2)/1e6) < 1e-12
+    assert np.allclose(out['mass_escaped_kg'], 0.0)
 
     e0 = 0.5*2.0*10e3**2/1e6
     for k in range(len(levels)):
         assert abs(sum(out['mass_{:s}_kg'.format(f)][k] for f in FATES) - 2.0) < 1e-12
-        assert abs(sum(out['energy_{:s}_MJ'.format(f)][k] for f in FATES) - e0) < 1e-9
+        assert abs(sum(out['energy_{:s}_MJ'.format(f)][k] for f in FATES) - (e0 + out['energy_gravity_MJ'][k])) \
+            < 1e-9
+
+
+def test_encounters_are_drawn_by_their_rate():
+    """ The candidate encounters are weighted by the rate of encounters: the relative speed times the focused cross
+    section (1 + v_esc^2/v_inf^2) times the spatial density of the meteoroid at the distance (1/(r^2*|v_r|)). The
+    weighted mean speed of the pool is computed here from the same candidate states. """
+
+    planet = PLANETS['Mars']
+    a, e, incl = 2.6, 0.62, math.radians(5.0)
+    n_pool, h_ref = 20000, 140e3
+
+    out = sampleEncounters(a, e, incl, planet, 10, np.random.default_rng(3), n_pool=n_pool, h_ref=h_ref)
+
+    # The same candidates, drawn with the same generator
+    rng = np.random.default_rng(3)
+    states = encounterStates(a, e, incl, planet, rng.uniform(0, 2*np.pi, n_pool), rng.choice([-1.0, 1.0], n_pool),
+        rng.choice([-1.0, 1.0], n_pool))
+    v_esc2 = 2*planet['gm']/(planet['radius'] + h_ref)
+    ok = states['reach'] & (states['vr'] > 0)
+    v_inf, r, vr = states['v_inf'][ok], states['r_au'][ok], states['vr'][ok]
+    rate = v_inf*(1 + v_esc2/v_inf**2)/(r**2*vr)
+
+    assert abs(out['pool']['v_inf_mean_weighted_kms'] - np.sum(rate*v_inf)/np.sum(rate)/1000) < 1e-9
+    assert abs(out['pool']['v_inf_mean_unweighted_kms'] - np.mean(v_inf)/1000) < 1e-9
+    assert abs(out['pool']['v_inf_mean_weighted_kms'] - out['pool']['v_inf_mean_unweighted_kms']) > 0.01
 
 
 if __name__ == "__main__":
@@ -187,5 +236,6 @@ if __name__ == "__main__":
     test_level_outcomes()
     test_weighted_quantiles()
     test_fate_budget_closes()
+    test_encounters_are_drawn_by_their_rate()
 
     print("All PlanetEntryMonteCarlo tests passed.")

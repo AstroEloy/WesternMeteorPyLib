@@ -6,7 +6,11 @@ happened. The quantities (see MetSimErosion.applyFragmentationEntries):
       slows down, so events whose value is above the peak never happen;
     - energy_per_mass, energy_per_area: the aerodynamic energy received since the start, per unit mass (as in
       Vovk et al. 2026) or per unit cross-section. They only grow, so every event happens as long as the main
-      fragment keeps flying, in the same order as on Earth;
+      fragment keeps flying, in the same order as on Earth. With the ablation of MetSim (dm/dt = -K*sigma*m^(2/3)*
+      rho*v^3 at constant shape and density, so m^(1/3) falls linearly with the energy received per unit area),
+      the energy received per unit mass depends only on the energy received per unit area and on the mass given
+      away at the earlier events, which are the same on Earth and on the planet: the two triggers perform every
+      event at the same received energy (within a time step), so they are one trigger, shown twice;
 
 The engine can also trigger on the atmosphere density ('density'), but that is a height mapping that ignores the
 speed and the state of the body, not a physical mechanism, so it is not compared here.
