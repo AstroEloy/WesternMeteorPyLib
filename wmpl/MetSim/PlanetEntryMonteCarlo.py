@@ -1,6 +1,7 @@
 """ Monte Carlo of the entry of a fitted fireball into Mars. The encounter geometry, entry angle, season, local time
 and ground elevation are sampled together; every run keeps the fragmentation history pinned to the Earth dynamic
-pressures (see PlanetEntry), and the outcomes are given as probabilities.
+pressures (see PlanetEntry), or to the Earth values of another trigger quantity (--trigger, e.g. the aerodynamic
+energy received per unit mass), and the outcomes are given as probabilities.
 
 Sampled quantities:
     - Encounter: Mars's mean anomaly uniform in time (heliocentric distance and season Ls of the encounter), the
@@ -46,6 +47,9 @@ Usage example (see winchcombe/mars_entry/make_monte_carlo.sh):
         --dust-storm "atm_Ls270_clim.csv|atm_Ls270_storm.csv|0" \\
         --n 4000 --n-storm 1500 --out winchcombe/mars_entry/monte_carlo --figures winchcombe/mars_entry/figures
 
+    The same runs with the events triggered by the received energy (same seed, so the same sampled conditions):
+    add --trigger energy_per_mass, with other --out and --figures directories.
+
 """
 
 from __future__ import print_function, division, absolute_import
@@ -63,7 +67,7 @@ import warnings
 import numpy as np
 
 from wmpl.MetSim.PlanetEntry import PLANETS, MU_SUN, AU, setupStudy, planetConstants, buildPlanetConstants, runSim, \
-    runSummary, entrySpeed, loadAtmosphereTable, extendAtmosphereDown, heightForDensity
+    runSummary, entrySpeed, loadAtmosphereTable, extendAtmosphereDown, heightForDensity, TRIGGERS
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 
 
@@ -716,12 +720,41 @@ def weightedQuantiles(values, weights, quantiles):
 
 _WORKER = {}
 
-def _initWorker(json_path, pickle_path, atm_ht, levels, dep_bottom, dep_n):
+def taskConstants(study, task, atm_ht, levels, trigger='dyn_pressure'):
+    """ Constants of one Monte Carlo run: the planet constants at the sampled entry conditions and atmosphere, run
+    down to the lowest ground elevation, recording the arrival at every elevation and the deposition.
+
+    Arguments:
+        study: [Study] See PlanetEntry.setupStudy.
+        task: [dict] Sampled run: 'h_init' (m), 'v_init' (m/s), 'zenith' (rad) and 'log_rho' (log10 density on the
+            heights atm_ht).
+        atm_ht: [ndarray] Heights of the atmosphere profile (m).
+        levels: [ndarray] Ground elevations (m), from the highest to the lowest.
+
+    Keyword arguments:
+        trigger: [str] Quantity of the main fragment that triggers every fragmentation entry at its Earth value
+            (see PlanetEntry.TRIGGERS).
+
+    Return:
+        const: [MetSimErosion.Constants]
+
+    """
+
+    const = buildPlanetConstants(study.const_earth, study.results_earth, study.planet, study.dens_co,
+        task['h_init'], task['v_init'], task['zenith'], atm_table=(atm_ht, 10**task['log_rho']),
+        h_kill=float(levels[-1]), record_heights=levels, trigger=trigger)
+    const.deposition_bin = DEPOSITION_BIN
+
+    return const
+
+
+def _initWorker(json_path, pickle_path, atm_ht, levels, dep_bottom, dep_n, trigger):
     warnings.filterwarnings('ignore')
     _WORKER['study'] = setupStudy(json_path, pickle_path)
     _WORKER['atm_ht'] = atm_ht
     _WORKER['levels'] = levels
     _WORKER['dep_grid'] = (dep_bottom, dep_n)
+    _WORKER['trigger'] = trigger
 
 
 def _runTask(task):
@@ -729,10 +762,7 @@ def _runTask(task):
     study = _WORKER['study']
     levels = _WORKER['levels']
 
-    const = buildPlanetConstants(study.const_earth, study.results_earth, study.planet, study.dens_co,
-        task['h_init'], task['v_init'], task['zenith'], atm_table=(_WORKER['atm_ht'], 10**task['log_rho']),
-        h_kill=float(levels[-1]), record_heights=levels)
-    const.deposition_bin = DEPOSITION_BIN
+    const = taskConstants(study, task, _WORKER['atm_ht'], levels, trigger=_WORKER['trigger'])
 
     with np.errstate(all='ignore'):
         results = runSim(const)
@@ -810,8 +840,10 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
     return inputs, log_rho, enc['pool']
 
 
-def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, levels=None, weights=None):
-    """ Sample n runs and run them in parallel.
+def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, levels=None, weights=None,
+    trigger='dyn_pressure'):
+    """ Sample n runs and run them in parallel. The sampled conditions depend only on the seed (and dust_storm),
+    not on the trigger, so two triggers run with the same seed are compared run by run.
 
     Return:
         [dict] Per-run inputs and scalar outputs (arrays of length n), per-level outputs (arrays (n, n_levels)),
@@ -842,7 +874,8 @@ def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, l
     outputs = [None]*n
     t0 = time.time()
     with ctx.Pool(n_workers, initializer=_initWorker,
-        initargs=(study.json_path, study.pickle_path, atm_model.ht, levels, dep_bottom, dep_n)) as pool_exec:
+        initargs=(study.json_path, study.pickle_path, atm_model.ht, levels, dep_bottom, dep_n, trigger)) \
+        as pool_exec:
 
         for k, out in enumerate(pool_exec.imap_unordered(_runTask, tasks, chunksize=2)):
             outputs[out['index']] = out
@@ -869,6 +902,7 @@ def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, l
     data['pool'] = pool
     data['seed'] = seed
     data['dust_storm'] = dust_storm
+    data['trigger'] = trigger
 
     return data
 
@@ -925,7 +959,9 @@ def summarizeMonteCarlo(data):
     def _prob(per_run):
         return {'p': float(np.mean(per_run)), 'se': float(np.std(per_run, ddof=1)/math.sqrt(n))}
 
-    out = {'n_runs': n, 'dust_storm': bool(data['dust_storm']), 'encounter_pool': data['pool'], 'outcomes': {}}
+    # Runs saved before the trigger option were all triggered by the dynamic pressure
+    out = {'n_runs': n, 'dust_storm': bool(data['dust_storm']), 'trigger': str(data.get('trigger', 'dyn_pressure')),
+        'encounter_pool': data['pool'], 'outcomes': {}}
     for k, o in enumerate(OUTCOMES):
         out['outcomes'][o] = _prob((state == k).astype(np.float64).dot(w_lev))
 
@@ -1511,6 +1547,9 @@ if __name__ == "__main__":
     arg_parser.add_argument('--n', type=int, default=4000, help="Runs of the climatology Monte Carlo.")
     arg_parser.add_argument('--n-storm', type=int, default=1500, help="Runs of the dust storm Monte Carlo.")
     arg_parser.add_argument('--seed', type=int, default=20260925)
+    arg_parser.add_argument('--trigger', default='dyn_pressure', choices=TRIGGERS,
+        help="Quantity of the main fragment that triggers the fragmentation events at their Earth values "
+        "(default: dyn_pressure).")
     arg_parser.add_argument('--workers', type=int, default=None)
     arg_parser.add_argument('--out', required=True, help="Directory of the Monte Carlo runs.")
     arg_parser.add_argument('--figures', required=True, help="Directory of the figures and tables.")
@@ -1524,11 +1563,11 @@ if __name__ == "__main__":
 
     # Nominal run, for the reference lines
     with np.errstate(all='ignore'):
-        res_nom = runSim(planetConstants(study))
+        res_nom = runSim(planetConstants(study, trigger=args.trigger))
         summ_nom = runSummary(res_nom, study.mag_beg, study.mag_end)
     earth_dep = singleRunDeposition(study.const_earth, ground=0.0)
     levels_nom, weights_nom = terrainLevels(study.terrain['hypsometry'])
-    nominal_dep = singleRunDeposition(planetConstants(study), ground=0.0, levels=levels_nom,
+    nominal_dep = singleRunDeposition(planetConstants(study, trigger=args.trigger), ground=0.0, levels=levels_nom,
         level_weights=weights_nom)
     nominal = {
         'earth_deposition': earth_dep,
@@ -1561,15 +1600,15 @@ if __name__ == "__main__":
         print("Season profile vs the local-time profile at the same season and local time, above the mean "
             "surface: max {:.2f}%".format(100*atm_model.localTimeCheck(args.lt_season)))
 
-        print("Climatology Monte Carlo, {:d} runs".format(args.n))
+        print("Climatology Monte Carlo, {:d} runs, trigger {:s}".format(args.n, args.trigger))
         data = runMonteCarlo(study, atm_model, args.n, args.seed, n_workers=args.workers, levels=levels,
-            weights=weights)
+            weights=weights, trigger=args.trigger)
         saveMonteCarlo(data, args.out, 'mc_climatology')
 
         if storm is not None and args.n_storm > 0:
-            print("Dust storm Monte Carlo, {:d} runs".format(args.n_storm))
+            print("Dust storm Monte Carlo, {:d} runs, trigger {:s}".format(args.n_storm, args.trigger))
             data_s = runMonteCarlo(study, atm_model, args.n_storm, args.seed + 1, dust_storm=True,
-                n_workers=args.workers, levels=levels, weights=weights)
+                n_workers=args.workers, levels=levels, weights=weights, trigger=args.trigger)
             saveMonteCarlo(data_s, args.out, 'mc_dust_storm')
 
         with open(os.path.join(args.out, 'atmosphere_sources.json'), 'w') as f:

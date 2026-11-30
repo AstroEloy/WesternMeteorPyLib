@@ -11,6 +11,7 @@ from wmpl.MetSim.PlanetEntry import PLANETS, encounterSpeedOpik, AU
 from wmpl.MetSim.PlanetEntryMonteCarlo import encounterStates, sampleEncounters, impactPoint, periodicInterp, \
     terrainLevels, levelOutcomes, weightedQuantiles, OUTCOMES, depositionProfile, fateBudget, FATES, \
     singleRunDeposition
+from wmpl.MetSim.PlanetEntryMonteCarlo import taskConstants
 
 
 def test_subradiant_local_time_cardinal_directions():
@@ -261,6 +262,49 @@ def test_single_run_probability_over_the_surface():
     assert out['fate']['energy_impact_MJ'] > 0
 
 
+def test_run_constants_carry_the_chosen_trigger():
+    """ Every fragmentation entry of a Monte Carlo run is pinned to the Earth value of the chosen trigger quantity
+    (dynamic pressure by default), and an entry not performed on Earth is never performed. """
+
+    import wmpl.MetSim.MetSimErosion as MetSimErosion
+    from wmpl.MetSim.GUI import FragmentationEntry
+
+    def _entries():
+        return [FragmentationEntry("EF", 50000, 1, 40.0, None, None, 1e-7, 1e-4, 1e-3, 2.0),
+            FragmentationEntry("F", 40000, 3, 25.0, None, None, None, None, None, None)]
+
+    const_earth = MetSimErosion.Constants()
+    const_earth.fragmentation_on = True
+    const_earth.fragmentation_entries = _entries()
+
+    # The Earth run performed the first entry only
+    entries_earth = _entries()
+    entries_earth[0].done = True
+    entries_earth[0].dyn_pressure = 2.2e5
+    entries_earth[0].energy_per_mass = 3.1e6
+    entries_earth[1].done = False
+
+    study = SimpleNamespace(const_earth=const_earth, planet=PLANETS['Mars'], dens_co=const_earth.dens_co,
+        results_earth=SimpleNamespace(const=SimpleNamespace(fragmentation_entries=entries_earth)))
+    atm_ht = np.array([-5e3, 0.0, 50e3, 150e3])
+    task = {'h_init': 140e3, 'v_init': 15e3, 'zenith': 0.8, 'log_rho': np.log10([2e-2, 1.5e-2, 1e-4, 1e-9])}
+    levels = np.array([5e3, 0.0, -4e3])
+
+    const = taskConstants(study, task, atm_ht, levels)
+    assert [entry.trigger_quantity for entry in const.fragmentation_entries] == ['dyn_pressure', 'dyn_pressure']
+
+    for trigger, value in (('dyn_pressure', 2.2e5), ('energy_per_mass', 3.1e6)):
+
+        const = taskConstants(study, task, atm_ht, levels, trigger=trigger)
+
+        assert [entry.trigger_quantity for entry in const.fragmentation_entries] == [trigger, trigger]
+        assert const.fragmentation_entries[0].trigger_value == value
+        assert const.fragmentation_entries[1].trigger_value == math.inf
+        assert const.h_kill == -4e3
+        assert const.record_heights == [5e3, 0.0, -4e3]
+        assert const.atm_density_model == 'table'
+
+
 
 if __name__ == "__main__":
 
@@ -276,5 +320,6 @@ if __name__ == "__main__":
     test_fate_budget_closes()
     test_encounters_are_drawn_by_their_rate()
     test_single_run_probability_over_the_surface()
+    test_run_constants_carry_the_chosen_trigger()
 
     print("All PlanetEntryMonteCarlo tests passed.")
