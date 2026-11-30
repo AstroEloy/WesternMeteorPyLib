@@ -33,7 +33,9 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et
       al. 2022, equation 13), and only craters of at least 1 m are counted, as in the HiRISE mapping of the new
       crater clusters (Neidhart et al. 2023); a 0.5 m limit is also given, for the sub-metre craters mapped by
-      Podobnaya et al. (2026).
+      Podobnaya et al. (2026). Craters farther than 2 km from every other crater of the impact are a separate
+      impact site (the largest dispersion of the observed clusters is 1.9 km); the properties are those of the site
+      of the largest crater.
     - Cluster properties (Neidhart et al. 2023, Table 1): number of craters N_c, largest crater D_max, effective
       diameter D_eff = (sum D^3)^(1/3), dispersion d_med (median distance between all pairs of craters) and f_L, the
       fraction of craters larger than D_max/2. Every ground elevation of every run is one impact: none (no crater),
@@ -115,6 +117,10 @@ MIN_CRATER_SUBMETRE = 0.5
 
 # Height step of the dark flights (m)
 DARK_DH = 50.0
+
+# Craters farther than this from every crater of an impact site make another site (m): just above the largest
+#   dispersion of the observed clusters, 1.9 km (Neidhart et al. 2021)
+SITE_LINK = 2000.0
 
 # Wind: heights above the MCD surface below which the wind of this height is kept (m)
 WIND_FREE_ABOVE = 1000.0
@@ -559,16 +565,48 @@ def mergeCraters(x, y, diam):
     return np.array(x), np.array(y), np.array(diam)
 
 
-def clusterProperties(x, y, diam, min_diam=MIN_CRATER_MAPPED):
-    """ Properties of the craters of at least min_diam (after merging): N_c, D_max, D_eff, d_med and f_L (Neidhart
-    et al. 2023; NaN where undefined: no crater, or d_med of a single crater). """
+def impactSites(x, y, link=SITE_LINK):
+    """ Group craters into impact sites: craters closer than link (m) to any crater of a site belong to it (single
+    linkage). Return the site index of every crater. """
+
+    n = len(x)
+    site = np.arange(n)
+    if n < 2:
+        return site
+
+    def _root(k):
+        while site[k] != k:
+            site[k] = site[site[k]]
+            k = site[k]
+        return k
+
+    i, j = np.triu_indices(n, 1)
+    close = np.hypot(np.asarray(x)[i] - np.asarray(x)[j], np.asarray(y)[i] - np.asarray(y)[j]) <= link
+    for a, b in zip(i[close], j[close]):
+        ra, rb = _root(a), _root(b)
+        if ra != rb:
+            site[max(ra, rb)] = min(ra, rb)
+
+    return np.array([_root(k) for k in range(n)])
+
+
+def clusterProperties(x, y, diam, min_diam=MIN_CRATER_MAPPED, link=SITE_LINK):
+    """ Properties of the craters of at least min_diam (after merging) at the impact site of the largest one (craters
+    farther than link from every crater of a site make another site, see impactSites): N_c, D_max, D_eff, d_med and
+    f_L (Neidhart et al. 2023; NaN where undefined: no crater, or d_med of a single crater), and the number of sites
+    n_sites. """
 
     keep = np.asarray(diam) >= min_diam
     x, y, diam = np.asarray(x)[keep], np.asarray(y)[keep], np.asarray(diam)[keep]
-    n = len(diam)
 
-    if n == 0:
-        return {'n': 0, 'd_max': np.nan, 'd_eff': np.nan, 'd_med': np.nan, 'f_l': np.nan}
+    if len(diam) == 0:
+        return {'n': 0, 'd_max': np.nan, 'd_eff': np.nan, 'd_med': np.nan, 'f_l': np.nan, 'n_sites': 0}
+
+    site = impactSites(x, y, link=link)
+    n_sites = len(np.unique(site))
+    main = site == site[np.argmax(diam)]
+    x, y, diam = x[main], y[main], diam[main]
+    n = len(diam)
 
     d_max = float(np.max(diam))
     d_med = np.nan
@@ -577,7 +615,7 @@ def clusterProperties(x, y, diam, min_diam=MIN_CRATER_MAPPED):
         d_med = float(np.median(np.hypot(x[i] - x[j], y[i] - y[j])))
 
     return {'n': n, 'd_max': d_max, 'd_eff': float(np.sum(diam**3)**(1.0/3)), 'd_med': d_med,
-        'f_l': float(np.sum(diam > d_max/2))/n}
+        'f_l': float(np.sum(diam > d_max/2))/n, 'n_sites': n_sites}
 
 ### ###
 
@@ -832,7 +870,8 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
     out = {}
     for key in soils:
         for md in min_diams:
-            out[tuple(key) + (md,)] = {q: np.full(n_lev, np.nan) for q in ('n', 'd_max', 'd_eff', 'd_med', 'f_l')}
+            out[tuple(key) + (md,)] = {q: np.full(n_lev, np.nan) for q in ('n', 'd_max', 'd_eff', 'd_med', 'f_l',
+                'n_sites')}
     crater_map = None
     n_meteorites = np.zeros(n_lev, dtype=np.int32)
 
@@ -961,6 +1000,7 @@ def summarizeClusters(props, n_meteorites, weights):
             'cluster_d_eff_m': _dist(pr['d_eff'], cluster),
             'cluster_d_med_m': _dist(pr['d_med'], cluster),
             'cluster_f_l': _dist(pr['f_l'], cluster),
+            'several_sites': _prob(np.nan_to_num(pr['n_sites'], nan=0.0) >= 2),
             }
 
     out['meteorites'] = {'at_least_one': _prob(n_meteorites >= 1),
@@ -1018,6 +1058,8 @@ def writeTable(summaries, observed, out_dir):
         rows.append(('  Clusters: f_L, craters larger than D_max/2, 50%', [_q(c[lab]['cluster_f_l'], '{:.2f}', (2,))
             for lab in labels], '' if md != MIN_CRATER_MAPPED or not obs_small else _q(obs_small['f_l'], '{:.2f}',
             (2,)) + ' (D_eff < 3 m)'))
+        rows.append(('  Craters at two sites more than {:.0f} km apart (%; the properties are those of the site of '
+            'the largest crater)'.format(SITE_LINK/1000), [_pct(c[lab]['several_sites']) for lab in labels], ''))
 
     rows.append(('Dispersion d_med (m, 50%) of the clusters of craters of at least 0.5 m, by C_S', ['']*len(labels),
         ''))

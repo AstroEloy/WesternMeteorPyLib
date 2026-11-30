@@ -11,7 +11,7 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
-    clusterProperties, MarsWindModel, runCraters, observedClusters, WIND_FREE_ABOVE
+    clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, WIND_FREE_ABOVE
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
 
@@ -193,6 +193,26 @@ def test_cluster_properties_definitions():
     assert clusterProperties(x, y, d, min_diam=5.0)['n'] == 0
 
 
+def test_distant_craters_make_another_site():
+    """ A crater farther than SITE_LINK from every crater of a site is another impact site; the properties are those
+    of the site of the largest crater, chained craters stay one site. """
+
+    x = np.array([0.0, 30.0, 5000.0, 6500.0])
+    y = np.zeros(4)
+    d = np.array([2.0, 1.2, 1.5, 1.1])
+
+    assert list(impactSites(x, y, link=2000.0)) == [0, 0, 2, 2]
+    p = clusterProperties(x, y, d, min_diam=1.0)
+    assert p['n_sites'] == 2 and p['n'] == 2 and abs(p['d_med'] - 30.0) < 1e-12 and p['d_max'] == 2.0
+
+    # The largest crater picks the site
+    p = clusterProperties(x, y, np.array([1.0, 1.0, 3.0, 1.0]), min_diam=1.0)
+    assert p['n'] == 2 and abs(p['d_med'] - 1500.0) < 1e-12
+
+    # A chain of craters 1.5 km apart is one site
+    assert len(set(impactSites(np.array([0.0, 1500.0, 3000.0]), np.zeros(3), link=2000.0))) == 1
+
+
 def test_wind_direction_convention():
     """ OpenDarkflight's wind files give the direction the wind blows from, east of north. """
 
@@ -321,6 +341,7 @@ if __name__ == "__main__":
     test_deflected_start_round_trip()
     test_merging_follows_collins_equation_13()
     test_cluster_properties_definitions()
+    test_distant_craters_make_another_site()
     test_wind_direction_convention()
     test_wind_model_surface_height_and_free_atmosphere()
     test_synthetic_run_craters()
