@@ -1,0 +1,1357 @@
+""" Crater clusters of the runs of a PlanetEntryMonteCarlo study: every piece of at least 1 g that reaches the ground
+makes its own crater, at its own place, and the craters are counted as they are mapped on HiRISE images.
+
+Steps, for every run of the Monte Carlo (rerun with the same sampled conditions, so with the same fragmentation):
+    - Pieces: the main fragment and every piece of at least 1 g that crosses a ground elevation still ablating, or
+      ends its ablation above it, with the fragmentation entry it was made by (MetSim's complex_id).
+    - Lateral separation: MetSim moves every fragment along the same path. Each new fragment of an F or EF entry is
+      given a speed across the path at the entry, separating it from the main fragment at a random azimuth, of
+      magnitude (Collins et al. 2022, equation 9, after Passey & Melosh 1980)
+          v_S = v sqrt(C_S (3/2) (r1/r2) (rho_air/rho_m)),
+      the relative speed of the pair (r1/r2 the ratio of the larger to the smaller radius), shared so that the
+      momentum is kept: the main fragment recoils. The pieces of an entry with several fragments separate from the
+      main fragment one after the other (each from the main fragment's motion after the earlier ones). A fragment
+      keeps the deflection of the main fragment before it was made.
+      While a piece still ablates, its path stays straight (drag only), so its offset across the original path
+      grows as the deflection angle times the length flown. C_S is not known: 0.13 from the theory of the bow shocks
+      of two fragments (Artemieva & Shuvalov, as quoted by Collins et al. 2022), 0.6-2.2 calibrated by Collins et
+      al. (2022) on the crater clusters of Mars (1.5 nominal here), and 0 for no separation. The aerodynamic lift
+      of their model (C_L ~ 0.02), which elongates the clusters, is not in MetSim and not included.
+    - Dark flight: every piece whose ablation ends above a ground elevation is flown down to all of them with
+      OpenDarkflight (as in PlanetEntryDarkFlight, mode k_matched), now with the wind of the Mars Climate Database
+      (at 0 N 0 E, for the season and local time of the run: the season profiles at local time 0 h plus the
+      diurnal change at Ls 160.3, as for the density; the free atmosphere from 1 km above the MCD surface upwards,
+      kept constant below), in the azimuth of the run's radiant (PlanetEntryMonteCarlo.radiantAzimuth). Every
+      piece is flown twice: as MetSim leaves it, and from its deflected state for C_S = 1 (offset across the
+      path, heading and flight path angle turned). The deflection is small, so the landing point moves linearly
+      with it, and for any C_S the landing point is the undeflected one plus sqrt(C_S) times the shift of the
+      second flight. (A first-order formula for straight paths was off by up to ~100 m for long dark flights,
+      against < 1 m for most fast landings.) The height step is 50 m (against 10 m, landing speeds change by
+      < 0.1 m/s and distances by ~1 m).
+    - Craters: PlanetEntryCraters at every impact of at least 0.5 km/s, with the weak soil of Collins et al. (2022)
+      (nominal; also the regolith of Williams et al. 2014 and Kite et al. 2014). Craters that overlap are merged
+      into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et
+      al. 2022, equation 13), and only craters of at least 1 m are counted, as in the HiRISE mapping of the new
+      crater clusters (Neidhart et al. 2023); a 0.5 m limit is also given, for the sub-metre craters mapped by
+      Podobnaya et al. (2026).
+    - Cluster properties (Neidhart et al. 2023, Table 1): number of craters N_c, largest crater D_max, effective
+      diameter D_eff = (sum D^3)^(1/3), dispersion d_med (median distance between all pairs of craters) and f_L, the
+      fraction of craters larger than D_max/2. Every ground elevation of every run is one impact: none (no crater),
+      a single crater, or a cluster (two craters or more); the outcomes are averaged over the surface (hypsometry).
+
+The observed new impacts of Mars are summarized from the catalogues for comparison: Neidhart et al. (2021,
+Zenodo 10.5281/zenodo.5760176; 634 clusters, craters of at least 1 m) and Podobnaya et al. (2026, Zenodo
+10.5281/zenodo.18728234; 1335 sites, single craters too).
+
+Outputs (in --out): pieces_<label>.npz (pieces of every run), clusters_cases_<label>.npz and
+clusters_darkflight_<label>.npz (the dark flights), clusters_<label>.npz (cluster properties per run and ground
+elevation, nominal C_S and soil), table12_crater_clusters.csv / .json and figure 21.
+
+References:
+    Collins, G. S., Newland, E. L., Schwarz, D., Coleman, M., McMullan, S., Daubar, I. J., Miljkovic, K., Neidhart,
+    T., Sansom, E. (2022). Meteoroid fragmentation in the Martian atmosphere and the formation of crater clusters.
+    Journal of Geophysical Research: Planets, 127(7), e2021JE007149.
+
+    Passey, Q. R., Melosh, H. J. (1980). Effects of atmospheric breakup on crater field formation. Icarus, 42(2),
+    211-233.
+
+    Neidhart, T., Sansom, E. K., Miljkovic, K., Collins, G. S., Eschenfelder, J., Daubar, I. J. (2023). Diversity of
+    new Martian crater clusters informs meteoroid atmospheric interactions. Journal of Geophysical Research:
+    Planets, 128(4), e2022JE007611. Data: Neidhart et al. (2021), New crater clusters on Mars, Zenodo,
+    10.5281/zenodo.5760176.
+
+    Podobnaya, E. D., Popova, O. P., Glazachev, D. O. (2026). An extended catalog of recent impact sites on Mars.
+    Zenodo, 10.5281/zenodo.18728234.
+
+    Daubar, I. J., et al. (2022). New craters on Mars: An updated catalog. Journal of Geophysical Research: Planets,
+    127(7), e2021JE007145.
+
+    Forget, F., et al. (1999), Millour, E., et al.: the Mars Climate Database (see MarsClimateDatabaseWeb).
+
+Usage example (see winchcombe/mars_entry_newMetSim/make_clusters.sh):
+
+    python -m wmpl.MetSim.PlanetEntryClusters winchcombe/20210228_215416_sim_fit_latest.json \\
+        --pickle winchcombe/20210228_215416_trajectory.pickle \\
+        --mc "dyn_pressure|winchcombe/mars_entry_newMetSim/monte_carlo" \\
+        --winds winchcombe/mars_entry_newMetSim/winds --odf-python /opt/miniconda3/envs/opendf/bin/python \\
+        --odf-path ../OpenDarkflight --neidhart cluster_data/crater_clusters.csv \\
+        --podobnaya "Extended Catalog_Summary.xlsx" --out winchcombe/mars_entry_newMetSim/clusters
+
+"""
+
+from __future__ import print_function, division, absolute_import
+
+import argparse
+import csv
+import glob
+import json
+import math
+import multiprocessing
+import os
+import time
+import warnings
+
+import numpy as np
+
+from wmpl.MetSim.PlanetEntry import setupStudy, runSim, loadAtmosphereTable
+from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, sampleInputs, taskConstants, levelOutcomes, \
+    crossedLevel, weightedQuantiles, MIN_PIECE_MASS
+from wmpl.MetSim.PlanetEntryDarkFlight import rebuildAtmosphere, nominalTemperature, runOpenDarkflight, DARK_TOP, \
+    REGOLITH_NAMES
+from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MIN_CRATER_SPEED
+
+
+# Separation coefficients C_S (Collins et al. 2022, equation 9) and the nominal one
+SEPARATION_COEFFS = (0.0, 0.13, 0.6, 1.5, 2.2)
+NOMINAL_COEFF = 1.5
+
+# Soils: the nominal one, and the others given at the nominal C_S
+NOMINAL_SOIL = 'collins2022'
+OTHER_SOILS = ('williams2014', 'kite2014')
+
+# Smallest craters counted (rim diameter, m): the HiRISE mapping of the new clusters, and the sub-metre limit
+MIN_CRATER_MAPPED = 1.0
+MIN_CRATER_SUBMETRE = 0.5
+
+# Height step of the dark flights (m)
+DARK_DH = 50.0
+
+# Wind: heights above the MCD surface below which the wind of this height is kept (m)
+WIND_FREE_ABOVE = 1000.0
+
+# Radius of OpenDarkflight's Mars ellipsoid at the equator (IAU 2000, m), for small shifts near 0 N 0 E
+ODF_RADIUS = 3396190.0
+
+
+
+### PIECES ###
+
+_WORKER = {}
+
+def _initWorker(json_path, pickle_path, atm_ht, levels, trigger):
+    warnings.filterwarnings('ignore')
+    _WORKER['study'] = setupStudy(json_path, pickle_path)
+    _WORKER['atm_ht'] = atm_ht
+    _WORKER['levels'] = levels
+    _WORKER['trigger'] = trigger
+
+
+def entryEvents(results):
+    """ The fragmentation entries of a run that made new fragments (F, EF) or released dust (D), in the order in
+    which they were performed, with the main fragment's length along the path then (interpolated in time on its
+    track, at the end of the time step of the entry). """
+
+    const = results.const
+    v_rot = getattr(results, 'v_rotation', 0.0) or 0.0
+    length_arr = results.main_length_arr - v_rot*results.time_arr
+
+    events = []
+    for entry in const.fragmentation_entries:
+        if entry.done and (entry.frag_type in ('F', 'EF', 'D')):
+            t = entry.time + const.dt
+            events.append({
+                'id': int(entry.id),
+                'type': entry.frag_type,
+                'number': int(entry.number) if entry.frag_type in ('F', 'EF') else 0,
+                'time': float(entry.time),
+                'length': float(np.interp(t, results.time_arr, length_arr)),
+                'height': float(entry.fragmentation_height),
+                'height_track': float(np.interp(t, results.time_arr, results.main_height_arr)),
+                'velocity': float(entry.velocity),
+                'air_density': float(entry.density),
+                'parent_mass': float(entry.parent_mass),
+                'mass': float(entry.mass),
+                })
+
+    return sorted(events, key=lambda ev: ev['time'])
+
+
+def gammaAt(const, time):
+    """ Drag coefficient of the fragments at a time of a run: the 'A' entries with a gamma performed by then change it
+    (for every fragment, so the new fragments too). """
+
+    gamma = const.gamma
+    for entry in sorted((e for e in const.fragmentation_entries if e.done and (e.frag_type == 'A')
+            and (e.gamma is not None)), key=lambda e: e.time):
+        if entry.time <= time:
+            gamma = entry.gamma
+
+    return gamma
+
+
+def runPieces(task):
+    """ Rerun one Monte Carlo run and return its pieces (see the module description). """
+
+    study = _WORKER['study']
+    levels = _WORKER['levels']
+
+    const = taskConstants(study, task, _WORKER['atm_ht'], levels, trigger=_WORKER['trigger'])
+    const.deposition_bin = None
+
+    with np.errstate(all='ignore'):
+        results = runSim(const)
+    rc = results.const
+
+    out = levelOutcomes(rc, levels)
+    level_index = {float(lev): k for k, lev in enumerate(levels)}
+
+    def _cid(rec):
+        return -1 if rec.get('complex_id') is None else int(rec['complex_id'])
+
+    arrive = [rec for rec in rc.height_crossings if rec['mass'] >= MIN_PIECE_MASS]
+    dark = [rec for rec in rc.terminated_fragments if (rec['reason'] == 'v_kill') and (rec['mass'] >= MIN_PIECE_MASS)]
+
+    return {
+        'index': task['index'],
+        'n_pieces_arrive': out['n_pieces_arrive'],
+        'n_pieces_dark': out['n_pieces_dark'],
+        'events': entryEvents(results),
+        'line': (float(rc.h_init), float(rc.zenith_angle), float(rc.r_earth)),
+        'rho': float(rc.rho), 'shape_factor': float(rc.shape_factor),
+        'arrive': {
+            'level': np.array([level_index[float(rec['height'])] for rec in arrive], dtype=np.int16),
+            'cid': np.array([_cid(rec) for rec in arrive], dtype=np.int16),
+            'main': np.array([bool(rec['main']) for rec in arrive]),
+            'grain': np.array([bool(rec['grain']) for rec in arrive]),
+            'n_grains': np.array([int(rec['n_grains']) for rec in arrive], dtype=np.int32),
+            'mass': np.array([rec['mass'] for rec in arrive], dtype=np.float64),
+            'velocity': np.array([rec['velocity'] for rec in arrive], dtype=np.float64),
+            'zenith': np.array([rec['zenith_angle_local'] for rec in arrive], dtype=np.float64),
+            'length': np.array([rec['length'] for rec in arrive], dtype=np.float64),
+            },
+        'dark': {
+            'cid': np.array([_cid(rec) for rec in dark], dtype=np.int16),
+            'main': np.array([bool(rec['main']) for rec in dark]),
+            'grain': np.array([bool(rec['grain']) for rec in dark]),
+            'n_grains': np.array([int(rec['n_grains']) for rec in dark], dtype=np.int32),
+            'mass': np.array([rec['mass'] for rec in dark], dtype=np.float64),
+            'velocity': np.array([rec['velocity'] for rec in dark], dtype=np.float64),
+            'zenith': np.array([rec['zenith_angle_local'] for rec in dark], dtype=np.float64),
+            'height': np.array([rec['height'] for rec in dark], dtype=np.float64),
+            'length': np.array([rec['length'] for rec in dark], dtype=np.float64),
+            'lowest': np.array([np.nan if rec['lowest_height_crossed'] is None else rec['lowest_height_crossed']
+                for rec in dark], dtype=np.float64),
+            'gamma': np.array([gammaAt(rc, rec['time']) for rec in dark], dtype=np.float64),
+            },
+        }
+
+
+def rerunPieces(study, data, inputs, log_rho, atm_ht, n_workers=3, runs=None):
+    """ Rerun the runs of a Monte Carlo (all, or the given indices) in parallel and return their pieces, checking
+    that the numbers of pieces at every ground elevation are those of the saved Monte Carlo. """
+
+    levels = data['levels_m']
+    trigger = str(data.get('trigger', 'dyn_pressure'))
+    runs = np.arange(len(data['ls'])) if runs is None else np.asarray(runs)
+
+    tasks = [{'index': int(i), 'h_init': inputs['h_init_km'][i]*1000, 'v_init': inputs['v_init_kms'][i]*1000,
+        'zenith': math.radians(inputs['zenith_deg'][i]), 'log_rho': log_rho[i]} for i in runs]
+
+    ctx = multiprocessing.get_context('spawn')
+    pieces = {}
+    t0 = time.time()
+    with ctx.Pool(n_workers, initializer=_initWorker, initargs=(study.json_path, study.pickle_path, atm_ht, levels,
+            trigger)) as pool:
+        for k, out in enumerate(pool.imap_unordered(runPieces, tasks, chunksize=2)):
+            pieces[out['index']] = out
+            if (k + 1)%200 == 0 or (k + 1) == len(tasks):
+                print("  Pieces: {:d}/{:d} runs, {:.0f} s".format(k + 1, len(tasks), time.time() - t0), flush=True)
+
+    mismatch = [i for i in runs if not (np.array_equal(pieces[i]['n_pieces_arrive'], data['n_pieces_arrive'][i])
+        and np.array_equal(pieces[i]['n_pieces_dark'], data['n_pieces_dark'][i]))]
+    if mismatch:
+        raise ValueError("The rerun runs {:s} do not give the pieces of the saved Monte Carlo".format(
+            str(mismatch[:10])))
+
+    return [pieces[i] for i in runs]
+
+
+def savePieces(path, pieces):
+    """ Save the pieces of the runs (rerunPieces) to an NPZ: per-run arrays, and the records of all runs one after
+    the other with the offsets of each run. """
+
+    out = {'index': np.array([p['index'] for p in pieces]),
+        'line': np.array([p['line'] for p in pieces]),
+        'rho': np.array([p['rho'] for p in pieces]),
+        'shape_factor': np.array([p['shape_factor'] for p in pieces])}
+
+    for group in ('arrive', 'dark'):
+        counts = np.array([len(p[group]['mass']) for p in pieces])
+        out[group + '_offset'] = np.r_[0, np.cumsum(counts)]
+        for key in pieces[0][group]:
+            out[group + '_' + key] = np.concatenate([p[group][key] for p in pieces]) if len(pieces) else []
+
+    ev_keys = ('id', 'number', 'time', 'length', 'height', 'height_track', 'velocity', 'air_density', 'parent_mass',
+        'mass')
+    counts = np.array([len(p['events']) for p in pieces])
+    out['event_offset'] = np.r_[0, np.cumsum(counts)]
+    out['event_type'] = np.array([ev['type'] for p in pieces for ev in p['events']])
+    for key in ev_keys:
+        out['event_' + key] = np.array([ev[key] for p in pieces for ev in p['events']])
+
+    np.savez_compressed(path, **out)
+
+
+def loadPieces(path):
+    """ The pieces saved by savePieces, as a list of per-run dicts like those of runPieces. """
+
+    with np.load(path, allow_pickle=False) as npz:
+        d = {key: npz[key] for key in npz.files}
+
+    pieces = []
+    for j, idx in enumerate(d['index']):
+        p = {'index': int(idx), 'line': tuple(d['line'][j]), 'rho': float(d['rho'][j]),
+            'shape_factor': float(d['shape_factor'][j])}
+        for group in ('arrive', 'dark'):
+            a, b = d[group + '_offset'][j], d[group + '_offset'][j + 1]
+            p[group] = {key[len(group) + 1:]: d[key][a:b] for key in d if key.startswith(group + '_')
+                and key != group + '_offset'}
+        a, b = d['event_offset'][j], d['event_offset'][j + 1]
+        p['events'] = [{'type': str(d['event_type'][k]), **{key[6:]: d[key][k].item() for key in d
+            if key.startswith('event_') and key not in ('event_offset', 'event_type')}} for k in range(a, b)]
+        pieces.append(p)
+
+    return pieces
+
+### ###
+
+
+
+### LATERAL SEPARATION ###
+
+def separationKicks(events, rho_m, rng):
+    """ Deflection angles (rad, across the path and in the vertical plane, i.e. towards the right of the motion and
+    up-and-forward) given at the F and EF entries, for C_S = 1 (they scale as sqrt(C_S)).
+
+    Arguments:
+        events: [list] From entryEvents, in time order.
+        rho_m: [float] Meteoroid density (kg/m^3).
+        rng: [Generator] For the azimuths of the separations.
+
+    Return:
+        (main_kicks, child_kicks): [list] (event order, length, angle vector) of the main fragment's recoils,
+            [dict] (event id, k) -> (event order, length, angle vector) of the k-th new fragment of each entry.
+
+    """
+
+    main_kicks = []
+    child_kicks = {}
+
+    for order, ev in enumerate(events):
+
+        if ev['type'] not in ('F', 'EF'):
+            continue
+
+        n = max(int(ev['number']), 1)
+        m_child = ev['mass']/n
+        m_main = ev['parent_mass']
+        recoil = np.zeros(2)
+
+        for k in range(n):
+
+            # As in MetSim, the main fragment gives up each new fragment in turn
+            m_main -= m_child
+            m_big, m_small = max(m_main, m_child), min(m_main, m_child)
+            if m_small <= 0:
+                continue
+
+            ratio_r = (m_big/m_small)**(1.0/3)
+            v_rel = math.sqrt(1.5*ratio_r*ev['air_density']/rho_m)
+
+            phi = rng.uniform(0, 2*math.pi)
+            direction = np.array([math.cos(phi), math.sin(phi)])
+
+            # The pair (new fragment, main fragment) separates from the main fragment's motion so far, which
+            #   includes the recoils from the fragments it gave up before in this entry: the momentum is kept
+            child_kicks[(int(ev['id']), k)] = (order, ev['length'],
+                recoil + v_rel*m_main/(m_main + m_child)*direction)
+            recoil = recoil - v_rel*m_child/(m_main + m_child)*direction
+
+        main_kicks.append((order, ev['length'], recoil))
+
+    return main_kicks, child_kicks
+
+
+def kickHistory(main, cid, k, events, main_kicks, child_kicks):
+    """ The deflections a piece took: (length, angle vector) of the main fragment's recoils before it was made, and its
+    own. The main fragment has all the recoils; a grain or a piece of a dust entry takes the history of the fragment
+    it comes from (no deflection of its own). """
+
+    if main:
+        return [(length, vec) for _, length, vec in main_kicks]
+
+    order = next((j for j, ev in enumerate(events) if int(ev['id']) == cid), None)
+    if order is None:
+        return []
+
+    hist = [(length, vec) for o, length, vec in main_kicks if o < order]
+    if (cid, k) in child_kicks:
+        _, length, vec = child_kicks[(cid, k)]
+        hist.append((length, vec))
+    elif (cid, 0) in child_kicks:
+        _, length, vec = child_kicks[(cid, 0)]
+        hist.append((length, vec))
+
+    return hist
+
+
+def displacement(hist, length):
+    """ Offset across the original path (m, two components as the angles) at a length along it, and the total
+    deflection angle, of a piece with the deflection history hist. """
+
+    offset = np.zeros(2)
+    tilt = np.zeros(2)
+    for s, vec in hist:
+        if s < length:
+            offset += vec*(length - s)
+            tilt += vec
+
+    return offset, tilt
+
+
+def pieceDeflections(p, rng_seed):
+    """ Deflections of the pieces of a run for C_S = 1 (the azimuths drawn with rng_seed): the offset of every
+    arrival record at its length, and the (offset, tilt) of every dark piece at its hand-over. """
+
+    events = p['events']
+    main_kicks, child_kicks = separationKicks(events, p['rho'], np.random.default_rng(rng_seed))
+    a, d = p['arrive'], p['dark']
+
+    # The arrivals are recorded at every level, so their order is taken level by level; each dark piece once
+    ord_a = np.zeros(len(a['mass']), dtype=np.int32)
+    for k in np.unique(a['level']):
+        rows = np.nonzero(a['level'] == k)[0]
+        ord_a[rows] = pieceOrdinals(a['cid'][rows], a['main'][rows], a['grain'][rows])
+    ord_d = pieceOrdinals(d['cid'], d['main'], d['grain'])
+
+    off_a = [displacement(kickHistory(bool(a['main'][r]), int(a['cid'][r]), int(ord_a[r]), events, main_kicks,
+        child_kicks), a['length'][r])[0] for r in range(len(a['mass']))]
+    kick_d = [displacement(kickHistory(bool(d['main'][r]), int(d['cid'][r]), int(ord_d[r]), events, main_kicks,
+        child_kicks), d['length'][r]) for r in range(len(d['mass']))]
+
+    return off_a, kick_d
+
+
+def runSeed(seed, index):
+    """ Seed of the separation azimuths of a run. """
+
+    return [int(seed), int(index), 2026]
+
+
+def pieceOrdinals(cid, main, grain):
+    """ Index of each record among the records of the same entry (complex_id) that are separate fragments (not the
+    main fragment, nor grains); identical fragments of one entry are told apart by their order. Grains get 0. """
+
+    ordinal = np.zeros(len(cid), dtype=np.int32)
+    seen = {}
+    for j in range(len(cid)):
+        if main[j] or grain[j]:
+            continue
+        ordinal[j] = seen.get(int(cid[j]), 0)
+        seen[int(cid[j])] = ordinal[j] + 1
+
+    return ordinal
+
+### ###
+
+
+
+### GEOMETRY ###
+
+def groundAlong(length, line, level):
+    """ Distance along the ground (m), at the radius of the ground elevation level, from the start of MetSim's
+    straight path to the point under the path at the given length (the gravity drop of MetSim lowers the height
+    without moving the point sideways). line = (start height, zenith angle at the start, planet radius). """
+
+    h0, zc, radius = line
+    r0 = radius + h0
+    phi = np.arctan2(np.asarray(length)*math.sin(zc), r0 - np.asarray(length)*math.cos(zc))
+
+    return phi*(radius + level)
+
+
+def arrivalPosition(length, zenith, level, line, offset):
+    """ Ground position (along the path, to its right) of a piece crossing a ground elevation still ablating, with
+    its offset across the original path (to the right, up-and-forward): the offset in the vertical plane moves the
+    crossing along the ground by offset/cos(zenith). """
+
+    return groundAlong(length, line, level) + offset[1]/math.cos(zenith), offset[0]
+
+
+def deflectedStart(lat, lon, height, azimuth, path_angle, offset, tilt):
+    """ Start of the dark flight of a deflected piece (OpenDarkflight's inputs): its hand-over point moved by the
+    offset across the original path (to the right of the motion, and up-and-forward in the vertical plane: forward
+    on the ground and up), and its velocity turned by the tilt (the heading by tilt_right/sin(zenith), the flight
+    path angle up by tilt_up).
+
+    Arguments:
+        lat, lon: [float] Start of the undeflected piece (deg).
+        height: [float] Its height (m).
+        azimuth: [float] Radiant azimuth (deg, east of north; the motion is towards azimuth + 180).
+        path_angle: [float] Flight path angle below the horizontal (deg).
+        offset, tilt: [ndarray] Deflection (m, rad), components to the right and up-and-forward.
+
+    Return:
+        (lat, lon, height, azimuth, path_angle) of the deflected piece.
+
+    """
+
+    zenith = math.radians(90.0 - path_angle)
+    heading = math.radians(azimuth + 180.0)
+    forward, right = offset[1]*math.cos(zenith), offset[0]
+    north = forward*math.cos(heading) - right*math.sin(heading)
+    east = forward*math.sin(heading) + right*math.cos(heading)
+
+    return (lat + math.degrees(north/ODF_RADIUS), lon + math.degrees(east/(ODF_RADIUS*math.cos(math.radians(lat)))),
+        height + offset[1]*math.sin(zenith), azimuth + math.degrees(tilt[0]/max(math.sin(zenith), 0.05)),
+        path_angle - math.degrees(tilt[1]))
+
+
+def deflectionResponse(lat0, lon0, lat1, lon1, azimuth):
+    """ Shift (m, along the motion and to its right) of the landing point of a deflected piece (lat1, lon1) from that
+    of the undeflected one (lat0, lon0), near the start of OpenDarkflight's flights (0 N 0 E). """
+
+    heading = math.radians(azimuth + 180.0)
+    north = np.radians(np.asarray(lat1) - np.asarray(lat0))*ODF_RADIUS
+    east = np.radians(np.asarray(lon1) - np.asarray(lon0))*ODF_RADIUS
+
+    return north*math.cos(heading) + east*math.sin(heading), -north*math.sin(heading) + east*math.cos(heading)
+
+
+def darkPosition(length, level, line, along, right, response_along, response_right, scale):
+    """ Ground position of a piece after its dark flight: the ground point of its hand-over plus the flight of the
+    undeflected piece (along and to the right, OpenDarkflight), plus scale (sqrt(C_S)) times the shift that the
+    deflection for C_S = 1 gives (deflectionResponse; the deflection is small, so the shift is linear in it). """
+
+    return groundAlong(length, line, level) + along + scale*response_along, right + scale*response_right
+
+### ###
+
+
+
+### CRATERS AND CLUSTERS ###
+
+def mergeCraters(x, y, diam):
+    """ Merge overlapping craters into one of the summed volume, at the volume-weighted centre, while two centres are
+    closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et al. 2022, equation 13), the closest pair (relative to
+    that distance) first. """
+
+    x, y, diam = list(map(float, x)), list(map(float, y)), list(map(float, diam))
+
+    while len(diam) > 1:
+        best = None
+        for i in range(len(diam)):
+            for j in range(i + 1, len(diam)):
+                r1, r2 = diam[i]/2, diam[j]/2
+                limit = 0.75*max(r1, r2) + 0.25*(r1 + r2)
+                ratio = math.hypot(x[i] - x[j], y[i] - y[j])/limit
+                if (ratio < 1) and ((best is None) or (ratio < best[0])):
+                    best = (ratio, i, j)
+        if best is None:
+            break
+        _, i, j = best
+        vi, vj = diam[i]**3, diam[j]**3
+        x[i] = (x[i]*vi + x[j]*vj)/(vi + vj)
+        y[i] = (y[i]*vi + y[j]*vj)/(vi + vj)
+        diam[i] = (vi + vj)**(1.0/3)
+        del x[j], y[j], diam[j]
+
+    return np.array(x), np.array(y), np.array(diam)
+
+
+def clusterProperties(x, y, diam, min_diam=MIN_CRATER_MAPPED):
+    """ Properties of the craters of at least min_diam (after merging): N_c, D_max, D_eff, d_med and f_L (Neidhart
+    et al. 2023; NaN where undefined: no crater, or d_med of a single crater). """
+
+    keep = np.asarray(diam) >= min_diam
+    x, y, diam = np.asarray(x)[keep], np.asarray(y)[keep], np.asarray(diam)[keep]
+    n = len(diam)
+
+    if n == 0:
+        return {'n': 0, 'd_max': np.nan, 'd_eff': np.nan, 'd_med': np.nan, 'f_l': np.nan}
+
+    d_max = float(np.max(diam))
+    d_med = np.nan
+    if n >= 2:
+        i, j = np.triu_indices(n, 1)
+        d_med = float(np.median(np.hypot(x[i] - x[j], y[i] - y[j])))
+
+    return {'n': n, 'd_max': d_max, 'd_eff': float(np.sum(diam**3)**(1.0/3)), 'd_med': d_med,
+        'f_l': float(np.sum(diam > d_max/2))/n}
+
+### ###
+
+
+
+### WIND ###
+
+class MarsWindModel(object):
+    """ Wind of the Mars Climate Database at one place for any season and local time, as MarsAtmosphereModel does
+    for the density: the season profiles (at season_local_time) interpolated in Ls, plus the change from
+    season_local_time to the local time at the season of the local-time profiles. The profiles are heights above
+    the MCD surface; the height of that surface above the areoid is found from the pressure, by matching the
+    density profiles of the same seasons and local times (height above the areoid). Below WIND_FREE_ABOVE over the
+    surface the wind of that height is kept (the near-surface layer of one place is not that of the others).
+
+    Arguments:
+        wind_profiles: [list] (Ls, local time, csv path) of the wind profiles (MarsClimateDatabaseWeb CSV with
+            u_m_s, v_m_s, p_Pa).
+        density_profiles: [list] (Ls, local time, csv path, to_areoid) of density profiles with the pressure, at
+            least one of each wind profile's (Ls, local time).
+        season_local_time: [float] Local time of the season profiles (h).
+        lt_season: [float] Season of the local-time profiles (deg).
+
+    """
+
+    def __init__(self, wind_profiles, density_profiles, season_local_time=0.0, lt_season=160.3, ht_bottom=-10e3):
+
+        self.sources = {'winds': [[float(ls), float(lt), path] for ls, lt, path in wind_profiles]}
+
+        rows = {}
+        for ls, lt, path in wind_profiles:
+            rows[(round(float(ls), 1), round(float(lt), 1))] = self._loadWind(path)
+
+        # Height of the MCD surface above the areoid from each profile's pressure, matched to the density profile
+        dens = {(round(float(ls), 1), round(float(lt), 1)): (path, float(dz)) for ls, lt, path, dz in density_profiles}
+        grounds = []
+        for key, prof in rows.items():
+            if key not in dens:
+                continue
+            path, dz = dens[key]
+            table = loadAtmosphereTable(path, return_all=True)
+            ht = table['ht'] + dz
+            log_p = np.log(table['p'])
+            order = np.argsort(log_p)
+            for h_als, p in zip(prof['ht'], prof['p']):
+                if 500.0 <= h_als <= 10e3:
+                    grounds.append(float(np.interp(math.log(p), log_p[order], ht[order])) - h_als)
+        if not grounds:
+            raise ValueError("No density profile matches the seasons and local times of the wind profiles")
+        self.ground_areoid = float(np.median(grounds))
+        self.ground_spread = float(np.max(grounds) - np.min(grounds))
+
+        # Common heights above the areoid: the free atmosphere, kept constant below
+        ht_als = rows[next(iter(rows))]['ht']
+        free = ht_als >= WIND_FREE_ABOVE
+        self.ht = np.r_[ht_bottom, self.ground_areoid + ht_als[free]]
+
+        def _profile(key, comp):
+            prof = rows[key]
+            vals = np.interp(ht_als[free], prof['ht'], prof[comp])
+            return np.r_[vals[0], vals]
+
+        self.season_keys = sorted(k for k in rows if k[1] == round(season_local_time, 1))
+        self.season_ls = np.array([k[0] for k in self.season_keys])
+        self.season_u = np.array([_profile(k, 'u') for k in self.season_keys])
+        self.season_v = np.array([_profile(k, 'v') for k in self.season_keys])
+
+        lt_keys = sorted(k for k in rows if k[0] == round(lt_season, 1))
+        self.lt_h = np.array([k[1] for k in lt_keys])
+        lt_u = np.array([_profile(k, 'u') for k in lt_keys])
+        lt_v = np.array([_profile(k, 'v') for k in lt_keys])
+        ref = int(np.argmin(np.abs(self.lt_h - season_local_time)))
+        self.lt_du = lt_u - lt_u[ref]
+        self.lt_dv = lt_v - lt_v[ref]
+
+        self.sources.update({'ground_areoid_m': self.ground_areoid, 'ground_spread_m': self.ground_spread,
+            'season_local_time_h': float(season_local_time), 'lt_season_deg': float(lt_season),
+            'free_above_surface_m': WIND_FREE_ABOVE})
+
+
+    @staticmethod
+    def _loadWind(path):
+        cols = {}
+        with open(path) as f:
+            reader = csv.DictReader(line for line in f if not line.startswith('#'))
+            for row in reader:
+                for key, val in row.items():
+                    cols.setdefault(key, []).append(float(val))
+
+        return {'ht': np.array(cols['alt_m']), 'u': np.array(cols['u_m_s']), 'v': np.array(cols['v_m_s']),
+            'p': np.array(cols['p_Pa'])}
+
+
+    def wind(self, ls, local_time):
+        """ (u, v) wind (m/s, towards the east and the north) on the heights self.ht (m above the areoid). """
+
+        from wmpl.MetSim.PlanetEntryMonteCarlo import periodicInterp
+
+        u = periodicInterp(ls, self.season_ls, self.season_u, 360.0) \
+            + periodicInterp(local_time, self.lt_h, self.lt_du, 24.0)
+        v = periodicInterp(ls, self.season_ls, self.season_v, 360.0) \
+            + periodicInterp(local_time, self.lt_h, self.lt_dv, 24.0)
+
+        return u, v
+
+
+def windModelFromDirectory(wind_dir, atm_sources):
+    """ The MarsWindModel of the profiles in wind_dir (fetch_mcd_winds.py), with the density profiles of a Monte
+    Carlo (atmosphere_sources.json) for the height of the surface. """
+
+    profiles = []
+    for path in sorted(glob.glob(os.path.join(wind_dir, 'MCD6.2_0N0E_Ls*_LT*_winds_above_surface.csv'))):
+        name = os.path.basename(path)
+        ls = float(name.split('_Ls')[1].split('_')[0])
+        lt = float(name.split('_LT')[1].split('_')[0])
+        profiles.append((ls, lt, path))
+
+    season_lt = float(atm_sources['season_local_time_h'])
+    density = [(float(ls), season_lt, path, float(dz)) for ls, path, dz in atm_sources['seasons']]
+    lt_season = 160.3
+    density += [(lt_season, float(lt), path, float(dz)) for lt, path, dz in atm_sources['local_times']]
+
+    return MarsWindModel(profiles, density, season_local_time=season_lt, lt_season=lt_season)
+
+### ###
+
+
+
+### DARK FLIGHTS ###
+
+def darkCases(study, pieces, inputs, log_rho, atm_ht, wind_model, levels, seed):
+    """ Input of OpenDarkflight (PlanetEntryDarkFlightODF) for every piece of every run whose ablation ends in the
+    air, with per-run density and wind rows ('case_run'), the map from the cases to the pieces, and the deflection
+    of each piece at its hand-over for C_S = 1 ('kick_offset_m', 'kick_tilt_rad'; see deflectedCases). """
+
+    datum = study.planet['datum_elevation']
+    grid = atm_ht <= DARK_TOP
+
+    cols = {key: [] for key in ('index', 'ht_areoid_m', 'vel_ms', 'path_angle_deg', 'mass_kg', 'k_metsim',
+        'density_kgm3', 'azimuth_deg', 'case_run', 'piece_run', 'piece_row', 'kick_offset_m', 'kick_tilt_rad')}
+    wind_u, wind_v = [], []
+
+    for j, p in enumerate(pieces):
+        i = p['index']
+        u, v = wind_model.wind(inputs['ls'][i], inputs['local_time_h'][i])
+        wind_u.append(u)
+        wind_v.append(v)
+        d = p['dark']
+        _, kick_d = pieceDeflections(p, runSeed(seed, i))
+        for r in range(len(d['mass'])):
+            cols['kick_offset_m'].append(kick_d[r][0])
+            cols['kick_tilt_rad'].append(kick_d[r][1])
+            cols['index'].append(len(cols['index']))
+            cols['ht_areoid_m'].append(d['height'][r] + datum)
+            cols['vel_ms'].append(d['velocity'][r])
+            cols['path_angle_deg'].append(90.0 - math.degrees(d['zenith'][r]))
+            cols['mass_kg'].append(d['mass'][r])
+            cols['k_metsim'].append(d['gamma'][r]*p['shape_factor']*p['rho']**(-2.0/3))
+            cols['density_kgm3'].append(p['rho'])
+            cols['azimuth_deg'].append(inputs['radiant_azimuth_deg'][i])
+            cols['case_run'].append(j)
+            cols['piece_run'].append(j)
+            cols['piece_row'].append(r)
+
+    cases = {key: np.array(val) for key, val in cols.items()}
+    cases['index'] = cases['index'].astype(np.int64)
+    cases['case_run'] = cases['case_run'].astype(np.int64)
+    for key in ('kick_offset_m', 'kick_tilt_rad'):
+        cases[key] = cases[key].reshape(-1, 2)
+    cases.update({
+        'levels_areoid_m': levels + datum,
+        'atm_ht_areoid_m': atm_ht[grid] + datum,
+        'log10_rho': np.array([log_rho[p['index']][grid] for p in pieces]),
+        'temp_K': nominalTemperature(study.planet, atm_ht[grid]),
+        'wind_ht_areoid_m': wind_model.ht,
+        'wind_u_ms': np.array(wind_u),
+        'wind_v_ms': np.array(wind_v),
+        })
+
+    return cases
+
+
+def deflectedCases(cases):
+    """ The dark flight cases started from the deflected state of every piece for C_S = 1 (deflectedStart). """
+
+    out = dict(cases)
+    n = len(cases['index'])
+    starts = [deflectedStart(0.0, 0.0, cases['ht_areoid_m'][c], cases['azimuth_deg'][c], cases['path_angle_deg'][c],
+        cases['kick_offset_m'][c], cases['kick_tilt_rad'][c]) for c in range(n)]
+    for k, key in enumerate(('lat_deg', 'lon_deg', 'ht_areoid_m', 'azimuth_deg', 'path_angle_deg')):
+        out[key] = np.array([s[k] for s in starts], dtype=np.float64).reshape(n)
+
+    return out
+
+
+def darkResponses(cases, dark, dark_deflected):
+    """ Shift of the landing point at every level (m, along the motion and to its right) that the deflection for
+    C_S = 1 gives, from the two passes of OpenDarkflight. """
+
+    azimuth = np.asarray(cases['azimuth_deg'], dtype=np.float64)[:, None]
+    heading = np.radians(azimuth + 180.0)
+    north = np.radians(dark_deflected['lat_deg'] - dark['lat_deg'])*ODF_RADIUS
+    east = np.radians(dark_deflected['lon_deg'] - dark['lon_deg'])*ODF_RADIUS
+
+    return north*np.cos(heading) + east*np.sin(heading), -north*np.sin(heading) + east*np.cos(heading)
+
+### ###
+
+
+
+### ASSEMBLY ###
+
+def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPED, MIN_CRATER_SUBMETRE),
+    map_level=None):
+    """ Cluster properties of one run at every ground elevation, for every separation coefficient and soil.
+
+    Arguments:
+        p: [dict] Pieces of the run (runPieces).
+        dark_res: [dict] OpenDarkflight results of its dark pieces, arrays (n_dark, n_levels): 'vel_ms', 'angle_deg',
+            'along_m', 'cross_m'.
+        levels: [ndarray] Ground elevations (m).
+        soils: [list] (C_S, soil) combinations to evaluate.
+        rng_seed: [list] Seed of the separation azimuths of the run.
+
+    Keyword arguments:
+        min_diams: [tuple] Smallest crater counted, for each set of properties.
+        map_level: [int] Also return the craters (x, y, D, dark flight or not; before merging) at this level for the
+            nominal combination.
+
+    Return:
+        [dict] (C_S, soil, min_diam) -> dict of arrays over the levels (n, d_max, d_eff, d_med, f_l), and
+            'n_meteorites' (pieces landing below 0.5 km/s), 'map' if asked.
+
+    """
+
+    off_a, _ = pieceDeflections(p, rng_seed)
+    line = p['line']
+    n_lev = len(levels)
+
+    a, d = p['arrive'], p['dark']
+
+    # Craters of the arrivals and of the dark flights, per soil (independent of C_S)
+    soil_names = sorted(set(s for _, s in soils))
+    crat_a = {s: craterDiameter(a['mass'], a['velocity'], 90 - np.degrees(a['zenith']), p['rho'], params=s)
+        for s in soil_names}
+    crat_d = {}
+    for s in soil_names:
+        crat_d[s] = np.array([craterDiameter(np.full(n_lev, d['mass'][r]), dark_res['vel_ms'][r],
+            dark_res['angle_deg'][r], p['rho'], params=s) for r in range(len(d['mass']))]).reshape(len(d['mass']),
+            n_lev)
+
+    out = {}
+    for key in soils:
+        for md in min_diams:
+            out[tuple(key) + (md,)] = {q: np.full(n_lev, np.nan) for q in ('n', 'd_max', 'd_eff', 'd_med', 'f_l')}
+    crater_map = None
+    n_meteorites = np.zeros(n_lev, dtype=np.int32)
+
+    for k, level in enumerate(levels):
+
+        rows_a = np.nonzero(a['level'] == k)[0]
+        rows_d = [r for r in range(len(d['mass'])) if (d['height'][r] > level)
+            and not (np.isfinite(d['lowest'][r]) and (d['lowest'][r] <= level))]
+
+        n_meteorites[k] = int(sum(d['n_grains'][r] for r in rows_d if not (dark_res['vel_ms'][r][k]
+            >= MIN_CRATER_SPEED)))
+
+        for c_s, soil in soils:
+            scale = math.sqrt(c_s)
+            xs, ys, ds, dk = [], [], [], []
+
+            for r in rows_a:
+                dia = crat_a[soil][r]
+                if not np.isfinite(dia):
+                    continue
+                x, y = arrivalPosition(a['length'][r], a['zenith'][r], level, line, scale*off_a[r])
+                for _ in range(int(a['n_grains'][r])):
+                    xs.append(x); ys.append(y); ds.append(dia); dk.append(False)
+
+            for r in rows_d:
+                dia = crat_d[soil][r][k]
+                if not np.isfinite(dia):
+                    continue
+                x, y = darkPosition(d['length'][r], level, line, dark_res['along_m'][r][k],
+                    dark_res['cross_m'][r][k], dark_res['response_along_m'][r][k],
+                    dark_res['response_right_m'][r][k], scale)
+                for _ in range(int(d['n_grains'][r])):
+                    xs.append(float(x)); ys.append(float(y)); ds.append(dia); dk.append(True)
+
+            mx, my, md_ = mergeCraters(xs, ys, ds)
+
+            for md in min_diams:
+                props = clusterProperties(mx, my, md_, min_diam=md)
+                for q, val in props.items():
+                    out[(c_s, soil, md)][q][k] = val
+
+            if (map_level == k) and (c_s == NOMINAL_COEFF) and (soil == NOMINAL_SOIL):
+                crater_map = {'x': np.array(xs), 'y': np.array(ys), 'd': np.array(ds), 'dark': np.array(dk)}
+
+    out['n_meteorites'] = n_meteorites
+    if map_level is not None:
+        out['map'] = crater_map
+
+    return out
+
+
+def _darkRows(dark, index, offset, count):
+    """ OpenDarkflight results of the dark pieces of one run (rows offset to offset + count). """
+
+    rows = slice(offset, offset + count)
+    return {key: dark[key][rows] for key in ('vel_ms', 'angle_deg', 'along_m', 'cross_m', 'response_along_m',
+        'response_right_m')}
+
+
+def assembleClusters(pieces, dark, levels, seed, combos, map_level=None):
+    """ runCraters for every run; arrays (n_runs, n_levels) of the properties of every combination. """
+
+    n, n_lev = len(pieces), len(levels)
+    props = {}
+    maps = []
+    n_meteorites = np.zeros((n, n_lev), dtype=np.int32)
+
+    offset = 0
+    for j, p in enumerate(pieces):
+        count = len(p['dark']['mass'])
+        res = runCraters(p, _darkRows(dark, j, offset, count), levels, combos, [int(seed), int(p['index']), 2026],
+            map_level=map_level)
+        offset += count
+
+        for key, vals in res.items():
+            if key in ('n_meteorites', 'map'):
+                continue
+            if key not in props:
+                props[key] = {q: np.full((n, n_lev), np.nan) for q in vals}
+            for q, arr in vals.items():
+                props[key][q][j] = arr
+        n_meteorites[j] = res['n_meteorites']
+        if map_level is not None:
+            maps.append(res['map'])
+
+    if offset != len(dark['vel_ms']):
+        raise ValueError("The dark flight results do not match the pieces")
+
+    return props, n_meteorites, maps
+
+### ###
+
+
+
+### SUMMARY ###
+
+def summarizeClusters(props, n_meteorites, weights):
+    """ Outcomes averaged over the surface (mean and standard error over the runs) and distributions (5/16/50/84/95 %,
+    weighted by the surface area) of the cluster properties, for every combination (C_S, soil, smallest crater). """
+
+    quants = (0.05, 0.16, 0.5, 0.84, 0.95)
+    out = {'quantiles': list(quants), 'combos': {}}
+
+    def _prob(mask):
+        per_run = mask.astype(np.float64).dot(weights)
+        return {'p': float(np.mean(per_run)), 'se': float(np.std(per_run, ddof=1)/math.sqrt(len(per_run)))
+            if len(per_run) > 1 else 0.0}
+
+    def _dist(values, mask):
+        w = np.broadcast_to(weights, values.shape)
+        ok = mask & np.isfinite(values)
+        return weightedQuantiles(values[ok], w[ok], quants) if np.any(ok) else [None]*len(quants)
+
+    for key, pr in props.items():
+        c_s, soil, md = key
+        n = np.nan_to_num(pr['n'], nan=0.0)
+        single, cluster, any_ = n == 1, n >= 2, n >= 1
+        p_single, p_cluster = _prob(single), _prob(cluster)
+        share = p_cluster['p']/(p_single['p'] + p_cluster['p']) if (p_single['p'] + p_cluster['p']) > 0 else None
+        out['combos']['{:g}|{:s}|{:g}'.format(c_s, soil, md)] = {
+            'c_s': c_s, 'soil': soil, 'min_diam_m': md,
+            'none': _prob(n == 0), 'single': p_single, 'cluster': p_cluster, 'cluster_share': share,
+            'd_eff_m': _dist(pr['d_eff'], any_),
+            'single_d_m': _dist(pr['d_max'], single),
+            'cluster_n_c': _dist(pr['n'], cluster),
+            'cluster_d_eff_m': _dist(pr['d_eff'], cluster),
+            'cluster_d_med_m': _dist(pr['d_med'], cluster),
+            'cluster_f_l': _dist(pr['f_l'], cluster),
+            }
+
+    out['meteorites'] = {'at_least_one': _prob(n_meteorites >= 1),
+        'number': _dist(n_meteorites.astype(np.float64), n_meteorites >= 1)}
+
+    return out
+
+
+def _key(c_s, soil, md):
+    return '{:g}|{:s}|{:g}'.format(c_s, soil, md)
+
+
+def writeTable(summaries, observed, out_dir):
+    """ Table 12 (CSV and JSON): one column per Monte Carlo, and the observed new impacts of Mars. """
+
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, 'table12_crater_clusters.json'), 'w') as f:
+        json.dump({'model': summaries, 'observed': observed}, f, indent=2)
+
+    labels = list(summaries.keys())
+    rows = [('Runs', [summaries[lab]['n_runs'] for lab in labels], '')]
+
+    def _pct(entry):
+        return '{:.1f} +- {:.1f}'.format(100*entry['p'], 100*entry['se'])
+
+    def _q(values, fmt, idx=(0, 2, 4)):
+        return ' / '.join('-' if values[i] is None else fmt.format(values[i]) for i in idx)
+
+    obs_small = observed.get('neidhart_deff_0_3', {})
+    pod = {k: observed.get('podobnaya_deff_{:s}'.format(k), {}) for k in ('0_2', '0_3', '0_100')}
+
+    for md, title in ((MIN_CRATER_MAPPED, 'craters of at least 1 m (HiRISE mapping)'),
+            (MIN_CRATER_SUBMETRE, 'craters of at least 0.5 m')):
+        k = _key(NOMINAL_COEFF, NOMINAL_SOIL, md)
+        c = {lab: summaries[lab]['combos'][k] for lab in labels}
+        rows.append(('Counting {:s}, C_S = {:g}, soil of Collins et al. 2022'.format(title, NOMINAL_COEFF),
+            ['']*len(labels), ''))
+        rows.append(('  No crater (%)', [_pct(c[lab]['none']) for lab in labels], ''))
+        rows.append(('  A single crater (%)', [_pct(c[lab]['single']) for lab in labels], ''))
+        rows.append(('  A cluster, two craters or more (%)', [_pct(c[lab]['cluster']) for lab in labels], ''))
+        obs = ''
+        if md == MIN_CRATER_MAPPED and pod['0_2']:
+            obs = '{:.0f} (D_eff < 2 m), {:.0f} (< 3 m), {:.0f} (all)'.format(100*pod['0_2']['cluster_share'],
+                100*pod['0_3']['cluster_share'], 100*pod['0_100']['cluster_share'])
+        rows.append(('  Clusters among the impacts with a crater (%)', ['-' if c[lab]['cluster_share'] is None
+            else '{:.1f}'.format(100*c[lab]['cluster_share']) for lab in labels], obs))
+        rows.append(('  Effective diameter D_eff (m) 5/50/95%', [_q(c[lab]['d_eff_m'], '{:.2f}') for lab in labels],
+            ''))
+        rows.append(('  Clusters: number of craters N_c 50/95%', [_q(c[lab]['cluster_n_c'], '{:.0f}', (2, 4))
+            for lab in labels], '' if md != MIN_CRATER_MAPPED or not obs_small else _q(obs_small['n_c'], '{:.0f}',
+            (2, 4)) + ' (D_eff < 3 m)'))
+        rows.append(('  Clusters: dispersion d_med (m) 5/50/95%', [_q(c[lab]['cluster_d_med_m'], '{:.0f}')
+            for lab in labels], '' if md != MIN_CRATER_MAPPED or not obs_small else _q(obs_small['d_med_m'],
+            '{:.0f}') + ' (D_eff < 3 m)'))
+        rows.append(('  Clusters: f_L, craters larger than D_max/2, 50%', [_q(c[lab]['cluster_f_l'], '{:.2f}', (2,))
+            for lab in labels], '' if md != MIN_CRATER_MAPPED or not obs_small else _q(obs_small['f_l'], '{:.2f}',
+            (2,)) + ' (D_eff < 3 m)'))
+
+    rows.append(('Dispersion d_med (m, 50%) of the clusters of craters of at least 0.5 m, by C_S', ['']*len(labels),
+        ''))
+    for c_s in SEPARATION_COEFFS:
+        k = _key(c_s, NOMINAL_SOIL, MIN_CRATER_SUBMETRE)
+        rows.append(('  C_S = {:g}{:s}'.format(c_s, {0.0: ' (no separation)', 0.13: ' (theory)',
+            NOMINAL_COEFF: ' (nominal)'}.get(c_s, '')), [_q(summaries[lab]['combos'][k]['cluster_d_med_m'], '{:.0f}',
+            (2,)) for lab in labels], ''))
+
+    rows.append(('Other soils (craters of at least 1 m, C_S = {:g}): clusters, single craters (%)'.format(
+        NOMINAL_COEFF), ['']*len(labels), ''))
+    for soil in OTHER_SOILS:
+        k = _key(NOMINAL_COEFF, soil, MIN_CRATER_MAPPED)
+        rows.append(('  ' + REGOLITH_NAMES[soil], ['{:.1f}, {:.1f}'.format(100*summaries[lab]['combos'][k]['cluster']
+            ['p'], 100*summaries[lab]['combos'][k]['single']['p']) for lab in labels], ''))
+
+    rows.append(('Meteorites: pieces landing slower than 0.5 km/s, at least one (%)',
+        [_pct(summaries[lab]['meteorites']['at_least_one']) for lab in labels], ''))
+
+    with open(os.path.join(out_dir, 'table12_crater_clusters.csv'), 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Quantity'] + labels + ['Observed new impacts of Mars'])
+        for label, vals, obs in rows:
+            writer.writerow([label] + list(vals) + [obs])
+
+### ###
+
+
+
+### FIGURE ###
+
+def _exampleRun(props, n_meteorites, maps, weights, k0):
+    """ Index of a typical cluster at level k0 for the map of figure 21: among the runs whose craters of at least
+    0.5 m make a cluster there, the one with the median number of craters and, among those, the median d_med. """
+
+    pr = props[(NOMINAL_COEFF, NOMINAL_SOIL, MIN_CRATER_SUBMETRE)]
+    n = np.nan_to_num(pr['n'][:, k0])
+    cand = np.nonzero(n >= 2)[0]
+    if not len(cand):
+        cand = np.nonzero(n >= 1)[0]
+    if not len(cand):
+        return None
+    n_med = np.median(n[cand])
+    cand = cand[n[cand] == n[cand][np.argmin(np.abs(n[cand] - n_med))]]
+    d = pr['d_med'][cand, k0]
+    if np.all(~np.isfinite(d)):
+        return int(cand[0])
+    d_ok = np.where(np.isfinite(d), d, np.inf)
+    return int(cand[np.argmin(np.abs(d_ok - np.nanmedian(d)))])
+
+
+def makeClusterFigure(results, observed, out_dir, neidhart_csv=None):
+    """ Figure 21: (a, b) a typical crater field at the mean surface for the first two Monte Carlos, (c) outcome of
+    the impacts (no crater, single crater, cluster) counting craters of at least 1 m and 0.5 m, with the observed
+    share of clusters, (d) dispersion of the clusters against the observed small clusters. """
+
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Circle
+    from wmpl.MetSim.PlanetEntryFigures import _setStyle, _panelLabel, _save, COLOR_PLANET, COLOR_MUTED, COLOR_OBS
+
+    _setStyle()
+    os.makedirs(out_dir, exist_ok=True)
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+    labels = list(results.keys())
+
+    # (a, b) Maps
+    for ax, label in zip(axes[0], labels[:2] + [None]*(2 - len(labels[:2]))):
+        if label is None:
+            ax.axis('off')
+            continue
+        res = results[label]
+        j = res['example']
+        cmap = res['maps'][j] if j is not None else None
+        if not cmap or not len(cmap['d']):
+            ax.text(0.5, 0.5, 'no crater', transform=ax.transAxes, ha='center')
+            continue
+        x0 = float(np.average(cmap['x'], weights=cmap['d']**3))
+        y0 = float(np.average(cmap['y'], weights=cmap['d']**3))
+        mag = 10.0
+        for x, y, d, dk in zip(cmap['x'], cmap['y'], cmap['d'], cmap['dark']):
+            color = COLOR_MUTED if dk else COLOR_PLANET
+            face = color if d >= MIN_CRATER_MAPPED else 'none'
+            ax.add_patch(Circle((y - y0, x - x0), mag*d/2, facecolor=face, edgecolor=color, linewidth=1.2))
+        span = max(30.0, 1.25*np.max(np.hypot(cmap['x'] - x0, cmap['y'] - y0)) + mag*np.max(cmap['d']))
+        ax.set_xlim(-span, span)
+        ax.set_ylim(-span, span)
+        ax.set_aspect('equal')
+        ax.set_xlabel('Across the path (m)')
+        ax.set_ylabel('Along the path (m), motion upwards')
+        pr = res['props'][(NOMINAL_COEFF, NOMINAL_SOIL, MIN_CRATER_SUBMETRE)]
+        k0 = res['k0']
+        ax.set_title('{:s}: run {:d}, mean surface\n{:d} craters of 0.5 m or more, d_med {:.0f} m'.format(label,
+            int(res['index'][j]), int(np.nan_to_num(pr['n'][j, k0])), pr['d_med'][j, k0]), fontsize=10)
+        ax.text(0.02, 0.02, 'Circles 10x the rim diameter; filled: 1 m or more\nred: still ablating, grey: after '
+            'a dark flight', transform=ax.transAxes, fontsize=8, va='bottom', color=COLOR_OBS)
+        _panelLabel(ax, 'ab'[labels.index(label)])
+
+    # (c) Outcomes
+    ax = axes[1][0]
+    bar_labels = []
+    row = 0
+    for label in labels:
+        for md in (MIN_CRATER_MAPPED, MIN_CRATER_SUBMETRE):
+            c = results[label]['summary']['combos'][_key(NOMINAL_COEFF, NOMINAL_SOIL, md)]
+            left = 0.0
+            for name, color in (('cluster', COLOR_PLANET), ('single', '#f5c08a'), ('none', '#d9d8d3')):
+                p = 100*c[name]['p']
+                ax.barh(row, p, left=left, color=color, edgecolor='white', linewidth=0.6,
+                    label={'cluster': 'Cluster (2 craters or more)', 'single': 'Single crater',
+                    'none': 'No crater'}[name] if row == 0 else None)
+                if p >= 5:
+                    ax.text(left + p/2, row, '{:.0f}'.format(p), ha='center', va='center', fontsize=8)
+                left += p
+            bar_labels.append('{:s}\ncraters >= {:g} m'.format(label, md))
+            row += 1
+    pod = observed.get('podobnaya_deff_0_2')
+    if pod:
+        ax.axvline(100*pod['cluster_share'], color=COLOR_OBS, linestyle=':', linewidth=1)
+        ax.text(100*pod['cluster_share'] + 1, -0.6, 'observed share of clusters,\nD_eff < 2 m: {:.0f}%'.format(
+            100*pod['cluster_share']), fontsize=8, va='top', color=COLOR_OBS)
+    ax.set_yticks(range(len(bar_labels)))
+    ax.set_yticklabels(bar_labels, fontsize=8)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 100)
+    ax.set_xlabel('Share of the runs and of the surface (%)')
+    ax.legend(fontsize=8, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=3)
+    _panelLabel(ax, 'c')
+
+    # (d) Dispersion
+    ax = axes[1][1]
+    styles = ['-', '--', ':']
+    for s, label in zip(styles, labels):
+        res = results[label]
+        for c_s, color in ((NOMINAL_COEFF, COLOR_PLANET), (0.13, COLOR_MUTED)):
+            pr = res['props'][(c_s, NOMINAL_SOIL, MIN_CRATER_SUBMETRE)]
+            mask = np.nan_to_num(pr['n']) >= 2
+            vals = pr['d_med'][mask]
+            w = np.broadcast_to(res['weights'], mask.shape)[mask]
+            ok = np.isfinite(vals)
+            if not np.any(ok):
+                continue
+            order = np.argsort(vals[ok])
+            cum = np.cumsum(w[ok][order])
+            ax.plot(vals[ok][order], cum/cum[-1], color=color, linestyle=s, linewidth=1.6,
+                label='{:s}, C_S = {:g} (craters >= 0.5 m)'.format(label, c_s))
+    if neidhart_csv:
+        d_med, d_eff = [], []
+        with open(neidhart_csv) as f:
+            for row in csv.DictReader(f):
+                d_eff.append(float(row['D_eff']))
+                d_med.append(float(row['d_med']))
+        d_med, d_eff = np.array(d_med), np.array(d_eff)
+        obs = np.sort(d_med[d_eff < 3])
+        if len(obs):
+            ax.step(obs, np.arange(1, len(obs) + 1)/len(obs), where='post', color=COLOR_OBS, linewidth=1.6,
+                label='Observed clusters, D_eff < 3 m ({:d}, craters >= 1 m)'.format(len(obs)))
+    ax.set_xscale('log')
+    ax.set_xlabel('Dispersion d_med (m)')
+    ax.set_ylabel('Cumulative share of the clusters')
+    ax.legend(fontsize=7.5, frameon=False, loc='lower right')
+    _panelLabel(ax, 'd')
+
+    fig.tight_layout()
+
+    return _save(fig, out_dir, 'fig21_crater_clusters')
+
+### ###
+
+
+
+### STUDY ###
+
+def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=None, n_workers=3, nproc=3,
+    n_runs=None, rerun=False):
+    """ Crater clusters of the climatology Monte Carlo saved in mc_dir (see the module description).
+
+    Return:
+        [dict] 'summary' (summarizeClusters), 'props' (arrays per combination), 'weights', 'index' (run indices),
+            'maps' and 'example' (figure 21), 'k0' (index of the mean surface level), 'n_meteorites'.
+
+    """
+
+    data = loadMonteCarlo(os.path.join(mc_dir, 'mc_climatology.npz'))
+    levels, weights = data['levels_m'], data['level_weights']
+    n_all = len(data['ls'])
+
+    atm_model = rebuildAtmosphere(study, mc_dir, levels)
+    inputs, log_rho, _ = sampleInputs(study, atm_model, n_all, np.random.default_rng(int(data['seed'])),
+        dust_storm=bool(data['dust_storm']))
+    if not (np.array_equal(inputs['zenith_deg'], data['zenith_deg']) and np.array_equal(inputs['ls'], data['ls'])):
+        raise ValueError("The resampled entry conditions differ from the saved runs")
+
+    os.makedirs(out_dir, exist_ok=True)
+    runs = np.arange(n_all if n_runs is None else min(int(n_runs), n_all))
+    tag = '' if n_runs is None else '_first{:d}'.format(len(runs))
+
+    pieces_path = os.path.join(out_dir, 'pieces_{:s}{:s}.npz'.format(label, tag))
+    if rerun or not os.path.exists(pieces_path):
+        pieces = rerunPieces(study, data, inputs, log_rho, atm_model.ht, n_workers=n_workers, runs=runs)
+        savePieces(pieces_path, pieces)
+    pieces = loadPieces(pieces_path)
+    if [p['index'] for p in pieces] != list(runs):
+        raise ValueError("The saved pieces are not those of the runs")
+
+    with open(os.path.join(mc_dir, 'atmosphere_sources.json')) as f:
+        wind_model = windModelFromDirectory(wind_dir, json.load(f))
+
+    cases = darkCases(study, pieces, inputs, log_rho, atm_model.ht, wind_model, levels, int(data['seed']))
+
+    # Two passes of the dark flights: the pieces as MetSim leaves them, and deflected for C_S = 1
+    dark = {}
+    for name, pass_cases in (('', cases), ('_deflected', deflectedCases(cases))):
+        cases_path = os.path.join(out_dir, 'clusters_cases{:s}_{:s}{:s}.npz'.format(name, label, tag))
+        np.savez_compressed(cases_path, **pass_cases)
+        dark_path = os.path.join(out_dir, 'clusters_darkflight{:s}_{:s}{:s}.npz'.format(name, label, tag))
+        if rerun or not os.path.exists(dark_path):
+            runOpenDarkflight(cases_path, dark_path, odf_python, odf_path=odf_path, mode='k_matched', dh=DARK_DH,
+                nproc=nproc)
+        with np.load(dark_path, allow_pickle=False) as npz:
+            dark[name] = {key: npz[key] for key in npz.files}
+        if not np.array_equal(dark[name]['index'], cases['index']):
+            raise ValueError("The dark flight results are not those of the cases")
+
+    dark, dark_deflected = dark[''], dark['_deflected']
+    dark['response_along_m'], dark['response_right_m'] = darkResponses(cases, dark, dark_deflected)
+
+    k0 = int(np.argmin(np.abs(levels)))
+    combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
+    props, n_meteorites, maps = assembleClusters(pieces, dark, levels, int(data['seed']), combos, map_level=k0)
+
+    np.savez_compressed(os.path.join(out_dir, 'clusters_{:s}{:s}.npz'.format(label, tag)), index=runs,
+        levels_m=levels, level_weights=weights, n_meteorites=n_meteorites,
+        **{'{:s}_{:s}'.format(q, _key(*key).replace('|', '_')): arr for key, pr in props.items()
+            for q, arr in pr.items() if key[:2] == (NOMINAL_COEFF, NOMINAL_SOIL)})
+
+    summary = summarizeClusters(props, n_meteorites, weights)
+    summary.update({'n_runs': int(len(runs)), 'trigger': str(data.get('trigger', 'dyn_pressure')),
+        'n_dark_pieces': int(len(cases['index'])), 'wind': wind_model.sources, 'dark_dh_m': DARK_DH,
+        'opendf_path': str(dark['opendf_path'])})
+
+    return {'summary': summary, 'props': props, 'weights': weights, 'index': runs, 'maps': maps,
+        'example': _exampleRun(props, n_meteorites, maps, weights, k0), 'k0': k0, 'n_meteorites': n_meteorites}
+
+### ###
+
+
+
+### OBSERVATIONS ###
+
+def observedClusters(neidhart_csv=None, podobnaya_xlsx=None, d_eff_bins=((0, 2), (0, 3), (2, 4), (0, 100))):
+    """ Properties of the observed new impacts of Mars (see the module description), per range of effective
+    diameter: from Neidhart et al. (2021) the clusters (N_c, d_med, f_L), from Podobnaya et al. (2026) the share
+    of clusters among all impact sites. """
+
+    out = {}
+    q = (0.05, 0.16, 0.5, 0.84, 0.95)
+
+    if neidhart_csv:
+        rows = []
+        with open(neidhart_csv) as f:
+            for row in csv.DictReader(f):
+                rows.append({k: float(row[k]) for k in ('D_eff', 'N_c', 'd_med', 'f_L', 'D_max')})
+        d_eff = np.array([r['D_eff'] for r in rows])
+        for lo, hi in d_eff_bins:
+            sel = [r for r, de in zip(rows, d_eff) if lo <= de < hi]
+            if not sel:
+                continue
+            out['neidhart_deff_{:g}_{:g}'.format(lo, hi)] = {
+                'n_clusters': len(sel),
+                'quantiles': list(q),
+                'n_c': [float(v) for v in np.quantile([r['N_c'] for r in sel], q)],
+                'd_med_m': [float(v) for v in np.quantile([r['d_med'] for r in sel], q)],
+                'f_l': [float(v) for v in np.quantile([r['f_L'] for r in sel], q)],
+                'share_two_craters': float(np.mean([r['N_c'] == 2 for r in sel])),
+                }
+
+    if podobnaya_xlsx:
+        import pandas
+        df = pandas.read_excel(podobnaya_xlsx)
+        n_cr = df.iloc[:, 4].to_numpy(dtype=np.float64)
+        d_eff = df.iloc[:, 6].to_numpy(dtype=np.float64)
+        for lo, hi in d_eff_bins:
+            sel = (d_eff >= lo) & (d_eff < hi) & np.isfinite(n_cr)
+            if not np.any(sel):
+                continue
+            out['podobnaya_deff_{:g}_{:g}'.format(lo, hi)] = {'n_sites': int(np.sum(sel)),
+                'cluster_share': float(np.mean(n_cr[sel] >= 2))}
+
+    return out
+
+### ###
+
+
+
+if __name__ == "__main__":
+
+    arg_parser = argparse.ArgumentParser(description="Crater clusters of a Mars entry Monte Carlo.")
+    arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
+    arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
+    arg_parser.add_argument('--mc', action='append', required=True,
+        help="'label|directory' of a Monte Carlo (repeat), with mc_climatology.npz and atmosphere_sources.json.")
+    arg_parser.add_argument('--winds', required=True, help="Directory of the MCD wind profiles.")
+    arg_parser.add_argument('--odf-python', required=True, help="Python of the OpenDarkflight environment.")
+    arg_parser.add_argument('--odf-path', help="Directory holding the opendf package (planets branch).")
+    arg_parser.add_argument('--neidhart', help="crater_clusters.csv of Neidhart et al. (2021, Zenodo 5760176).")
+    arg_parser.add_argument('--podobnaya', help="Extended Catalog_Summary.xlsx of Podobnaya et al. (2026, Zenodo "
+        "18728234).")
+    arg_parser.add_argument('--workers', type=int, default=3, help="Processes of the MetSim reruns.")
+    arg_parser.add_argument('--nproc', type=int, default=3, help="Processes of the dark flights.")
+    arg_parser.add_argument('--n-runs', type=int, help="Only the first n runs (tests).")
+    arg_parser.add_argument('--rerun', action='store_true', help="Run again even if saved.")
+    arg_parser.add_argument('--out', required=True, help="Output directory.")
+    args = arg_parser.parse_args()
+
+    study = setupStudy(args.json_path, args.pickle)
+    names = {'dyn_pressure': 'Dynamic pressure', 'energy_per_mass': 'Received energy',
+        'energy_per_area': 'Received energy per area'}
+
+    results = {}
+    for spec in args.mc:
+        label, mc_dir = spec.split('|')
+        results[names.get(label, label)] = clusterStudy(study, label, mc_dir, args.winds, args.out,
+            args.odf_python, odf_path=args.odf_path, n_workers=args.workers, nproc=args.nproc, n_runs=args.n_runs,
+            rerun=args.rerun)
+
+    observed = observedClusters(args.neidhart, args.podobnaya)
+    summaries = {label: res['summary'] for label, res in results.items()}
+    writeTable(summaries, observed, args.out)
+    makeClusterFigure(results, observed, args.out, neidhart_csv=args.neidhart)
+    for label, s in summaries.items():
+        c = s['combos'][_key(NOMINAL_COEFF, NOMINAL_SOIL, MIN_CRATER_MAPPED)]
+        c05 = s['combos'][_key(NOMINAL_COEFF, NOMINAL_SOIL, MIN_CRATER_SUBMETRE)]
+        print("{:s}: >= 1 m: none {:.3f} single {:.3f} cluster {:.3f} | >= 0.5 m: single {:.3f} cluster {:.3f}, "
+            "d_med 50% {}".format(label, c['none']['p'], c['single']['p'], c['cluster']['p'], c05['single']['p'],
+            c05['cluster']['p'], c05['cluster_d_med_m'][2]))

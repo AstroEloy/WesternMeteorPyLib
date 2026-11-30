@@ -1,0 +1,327 @@
+""" Tests of the crater clusters of PlanetEntryClusters: lateral separation, geometry, merging and properties of the
+craters, wind model, and a synthetic run. """
+
+from __future__ import print_function, division, absolute_import
+
+import math
+import os
+import tempfile
+
+import numpy as np
+
+from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
+    groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
+    clusterProperties, MarsWindModel, runCraters, observedClusters, WIND_FREE_ABOVE
+from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
+from wmpl.MetSim.PlanetEntryCraters import craterDiameter
+
+
+def _event(eid, ftype, number, length, rho_air, parent_mass, mass, time):
+    return {'id': eid, 'type': ftype, 'number': number, 'time': time, 'length': length, 'height': 0.0,
+        'height_track': 0.0, 'velocity': 15000.0, 'air_density': rho_air, 'parent_mass': parent_mass, 'mass': mass}
+
+
+def test_separation_speed_follows_collins_equation_9():
+    """ A split gives the pair the relative speed v sqrt(C_S 3/2 (r1/r2) rho_a/rho_m) (here C_S = 1, as angles),
+    shared so that the momentum is kept. """
+
+    rho_m, rho_a = 2100.0, 3e-3
+    parent, child = 1.0, 0.3
+    main_kicks, child_kicks = separationKicks([_event(4, 'EF', 1, 1e5, rho_a, parent, child, 1.0)], rho_m,
+        np.random.default_rng(1))
+
+    m_main = parent - child
+    th_child = child_kicks[(4, 0)][2]
+    th_main = main_kicks[0][2]
+    rel = math.sqrt(1.5*(m_main/child)**(1/3)*rho_a/rho_m)
+
+    assert abs(np.linalg.norm(th_child - th_main) - rel) < 1e-15
+    assert np.allclose(child*th_child + m_main*th_main, 0, atol=1e-18)
+    assert child_kicks[(4, 0)][1] == 1e5
+
+
+def test_several_fragments_keep_the_momentum():
+    """ The fragments of an entry with several of them separate one after the other; the momentum of all of them
+    and of the main fragment stays zero. """
+
+    parent, mass = 2.0, 0.6
+    main_kicks, child_kicks = separationKicks([_event(12, 'F', 3, 2e5, 2e-3, parent, mass, 3.0)], 2100.0,
+        np.random.default_rng(5))
+
+    m_child = mass/3
+    total = m_child*sum(child_kicks[(12, k)][2] for k in range(3)) + (parent - mass)*main_kicks[0][2]
+
+    assert np.allclose(total, 0, atol=1e-17)
+    assert np.linalg.norm(main_kicks[0][2]) > 0
+
+    # Dust entries give no separation
+    main_kicks, child_kicks = separationKicks([_event(3, 'D', 0, 1e5, 2e-3, 1.0, 0.2, 1.0)], 2100.0,
+        np.random.default_rng(5))
+    assert (not main_kicks) and (not child_kicks)
+
+
+def test_kick_history_and_displacement():
+    """ The main fragment has all its recoils; a new fragment inherits the recoils before its entry and has its
+    own; a grain takes the history of its fragment; the offset grows linearly after each deflection. """
+
+    events = [_event(1, 'EF', 1, 1000.0, 1e-3, 1.0, 0.2, 1.0), _event(5, 'F', 2, 3000.0, 2e-3, 0.8, 0.2, 2.0)]
+    main_kicks, child_kicks = separationKicks(events, 2100.0, np.random.default_rng(2))
+
+    main = kickHistory(True, -1, 0, events, main_kicks, child_kicks)
+    assert [s for s, _ in main] == [1000.0, 3000.0]
+
+    second = kickHistory(False, 5, 1, events, main_kicks, child_kicks)
+    assert len(second) == 2 and second[0][0] == 1000.0 and np.allclose(second[0][1], main_kicks[0][2])
+    assert np.allclose(second[1][1], child_kicks[(5, 1)][2])
+
+    grain = kickHistory(False, 1, 0, events, main_kicks, child_kicks)
+    assert len(grain) == 1 and np.allclose(grain[0][1], child_kicks[(1, 0)][2])
+
+    offset, tilt = displacement(second, 5000.0)
+    assert np.allclose(offset, second[0][1]*4000.0 + second[1][1]*2000.0)
+    assert np.allclose(tilt, second[0][1] + second[1][1])
+    assert np.allclose(displacement(second, 2000.0)[0], second[0][1]*1000.0)
+
+    assert list(pieceOrdinals(np.array([5, 5, -1, 5, 1]), np.array([False, False, True, False, False]),
+        np.array([False, False, False, False, True]))) == [0, 1, 0, 2, 0]
+
+
+def test_ground_along_is_the_angle_at_the_centre():
+    """ The ground distance under MetSim's straight path is the angle at the planet's centre (law of cosines with
+    heightCurvature's geometry) times the radius of the ground elevation. """
+
+    radius, h0, zc = 3389500.0, 140e3, math.radians(50.0)
+    line = (h0, zc, radius)
+    r0 = radius + h0
+    for length in (1e3, 5e4, 1.6e5):
+        r = math.sqrt(r0**2 - 2*r0*length*math.cos(zc) + length**2)
+        phi = math.acos((r0**2 + r**2 - length**2)/(2*r0*r))
+        for level in (-4000.0, 0.0, 6000.0):
+            # acos loses ~1e-8 of the angle near 0
+            assert abs(groundAlong(length, line, level)/(phi*(radius + level)) - 1) < 1e-7
+
+
+def test_arrival_shift_is_a_line_plane_intersection():
+    """ A straight path moved across itself in the vertical plane by d hits the ground d/cos(z) further along; a move
+    to the side moves the impact to the side by the same amount. """
+
+    z = math.radians(50.0)
+    d = 25.0
+    direction = np.array([math.sin(z), -math.cos(z)])
+    normal = np.array([math.cos(z), math.sin(z)])
+    start = np.array([0.0, 10000.0])
+
+    def _hit(p0):
+        t = p0[1]/math.cos(z)
+        return (p0 + t*direction)[0]
+
+    shift = _hit(start + d*normal) - _hit(start)
+    line = (1000.0, 0.0, 1e12)
+    x0, _ = arrivalPosition(500.0, z, 0.0, line, np.zeros(2))
+    x1, y1 = arrivalPosition(500.0, z, 0.0, line, np.array([7.0, d]))
+
+    assert abs((x1 - x0) - shift) < 1e-9
+    assert y1 == 7.0
+
+
+def test_deflected_start_round_trip():
+    """ The deflected start moves the hand-over point forward and to the right as given, raises it, and turns the
+    heading and the flight path angle; deflectionResponse gives the forward and right shifts back. """
+
+    for azimuth in (0.0, 75.0, 230.0):
+        offset, tilt = np.array([12.0, 30.0]), np.array([2e-3, 1e-3])
+        path_angle = 35.0
+        z = math.radians(90 - path_angle)
+        lat, lon, ht, az, alt = deflectedStart(0.0, 0.0, 5000.0, azimuth, path_angle, offset, tilt)
+        fwd, right = deflectionResponse(0.0, 0.0, lat, lon, azimuth)
+
+        assert abs(fwd - offset[1]*math.cos(z)) < 1e-6
+        assert abs(right - offset[0]) < 1e-6
+        assert abs(ht - (5000.0 + offset[1]*math.sin(z))) < 1e-9
+        assert abs(math.radians(az - azimuth) - tilt[0]/math.sin(z)) < 1e-12
+        assert abs(math.radians(path_angle - alt) - tilt[1]) < 1e-12
+
+    # The landing point is the undeflected one plus sqrt(C_S) times the shift for C_S = 1
+    line = (1000.0, 0.0, 1e12)
+    x0, y0 = darkPosition(300.0, 0.0, line, 1500.0, 20.0, 10.0, -4.0, 0.0)
+    x1, y1 = darkPosition(300.0, 0.0, line, 1500.0, 20.0, 10.0, -4.0, 2.0)
+    assert abs(x1 - x0 - 20.0) < 1e-9 and abs(y1 - y0 + 8.0) < 1e-9
+
+
+def test_merging_follows_collins_equation_13():
+    """ Two craters merge when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2), into one of the
+    summed volume at the volume-weighted centre. """
+
+    d1, d2 = 2.0, 1.0
+    limit = 0.75*1.0 + 0.25*1.5
+
+    x, y, d = mergeCraters([0.0, limit*0.99], [0.0, 0.0], [d1, d2])
+    assert len(d) == 1
+    assert abs(d[0] - (d1**3 + d2**3)**(1/3)) < 1e-12
+    assert abs(x[0] - limit*0.99*d2**3/(d1**3 + d2**3)) < 1e-12
+
+    x, y, d = mergeCraters([0.0, limit*1.01], [0.0, 0.0], [d1, d2])
+    assert len(d) == 2
+
+    # A chain: the closest pair first (centre at 0.15, D 1.26 m, so a limit of 0.755 m), and the merged crater then
+    #   takes in a third crater 0.65 m away, but not one 1.45 m away
+    x, y, d = mergeCraters([0.0, 0.3, 0.8], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    assert len(d) == 1 and abs(d[0] - 3**(1/3)) < 1e-12
+    x, y, d = mergeCraters([0.0, 0.3, 1.6], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    assert len(d) == 2
+
+
+def test_cluster_properties_definitions():
+    """ Neidhart et al. (2023): craters of at least the limit, effective diameter (sum D^3)^(1/3), d_med the median
+    distance of all pairs, f_L the share larger than D_max/2. """
+
+    x = np.array([0.0, 30.0, 0.0, 100.0, 5.0])
+    y = np.array([0.0, 0.0, 40.0, 0.0, 5.0])
+    d = np.array([2.0, 1.2, 0.9, 1.0, 0.4])
+
+    p = clusterProperties(x, y, d, min_diam=1.0)
+    assert p['n'] == 3
+    assert abs(p['d_eff'] - (8 + 1.2**3 + 1)**(1/3)) < 1e-12
+    assert p['d_max'] == 2.0
+    assert abs(p['d_med'] - 70.0) < 1e-12
+    assert abs(p['f_l'] - 2/3) < 1e-12
+
+    p = clusterProperties(x, y, d, min_diam=0.5)
+    assert p['n'] == 4
+    single = clusterProperties(x[:1], y[:1], d[:1])
+    assert single['n'] == 1 and np.isnan(single['d_med'])
+    assert clusterProperties(x, y, d, min_diam=5.0)['n'] == 0
+
+
+def test_wind_direction_convention():
+    """ OpenDarkflight's wind files give the direction the wind blows from, east of north. """
+
+    speed, direction = windSpeedDirection([5.0, 0.0, -3.0, 0.0], [0.0, 5.0, 0.0, -2.0])
+
+    assert np.allclose(speed, [5.0, 5.0, 3.0, 2.0])
+    assert np.allclose(direction, [270.0, 180.0, 90.0, 0.0])
+
+
+def _writeWind(path, ls, lt, ht, u, v, p):
+    with open(path, 'w') as f:
+        f.write("# test\n# Scenario: Ls {:g}; local time {:g}\nalt_m,u_m_s,v_m_s,p_Pa\n".format(ls, lt))
+        for row in zip(ht, u, v, p):
+            f.write("{:g},{:.6e},{:.6e},{:.6e}\n".format(*row))
+
+
+def _writeDensity(path, ht, p):
+    with open(path, 'w') as f:
+        f.write("alt_m,rho_kg_m3,T_K,p_Pa\n")
+        for h, pp in zip(ht, p):
+            f.write("{:g},{:.6e},{:.6e},{:.6e}\n".format(h, pp/(191.0*210.0), 210.0, pp))
+
+
+def test_wind_model_surface_height_and_free_atmosphere():
+    """ The MCD surface height comes from the pressure of the density profiles; below WIND_FREE_ABOVE over it the wind
+    of that height is kept; the diurnal change at the local-time season is added to the season profiles. """
+
+    tmp = tempfile.mkdtemp()
+    scale_h, ground = 11000.0, -1500.0
+    ht_als = np.array([10.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0])
+    ht_dens = np.arange(-1400.0, 30001.0, 100.0)
+
+    def _p(h_areoid):
+        return 600.0*np.exp(-(h_areoid - ground)/scale_h)
+
+    winds, density = [], []
+    for ls, lt, u0 in ((0.0, 0.0, 1.0), (180.0, 0.0, 3.0), (160.3, 0.0, 2.0), (160.3, 12.0, 6.0)):
+        path = os.path.join(tmp, 'w_{:g}_{:g}.csv'.format(ls, lt))
+        _writeWind(path, ls, lt, ht_als, u0 + ht_als/1000.0, -ht_als/2000.0, _p(ground + ht_als))
+        winds.append((ls, lt, path))
+        dpath = os.path.join(tmp, 'd_{:g}_{:g}.csv'.format(ls, lt))
+        _writeDensity(dpath, ht_dens, _p(ht_dens))
+        density.append((ls, lt, dpath, 0.0))
+
+    model = MarsWindModel(winds, density, season_local_time=0.0, lt_season=160.3)
+    assert abs(model.ground_areoid - ground) < 1.0
+
+    u, v = model.wind(160.3, 0.0)
+    at = lambda h_als, arr: float(np.interp(ground + h_als, model.ht, arr))
+    assert abs(at(5000.0, u) - (2.0 + 5.0)) < 0.01
+    assert abs(at(0.0, u) - at(WIND_FREE_ABOVE, u)) < 1e-9
+    assert abs(at(-3000.0, v) - at(WIND_FREE_ABOVE, v)) < 1e-9
+
+    # Midday: the diurnal change (+4 m/s) on top of the season profile; halfway between two seasons
+    u12, _ = model.wind(160.3, 12.0)
+    assert abs(at(5000.0, u12) - at(5000.0, u) - 4.0) < 0.01
+    u90, _ = model.wind(90.0, 0.0)
+    expect = 1.0 + (2.0 - 1.0)*90.0/160.3 + 5.0
+    assert abs(at(5000.0, u90) - expect) < 0.01
+
+
+def test_synthetic_run_craters():
+    """ A run with the main fragment and three 30 g pieces of one F entry arriving still ablating: without
+    separation they hit one point and merge into a single crater; with it they make a cluster of a 1.3 m crater
+    and three 0.6 m ones some tens of metres away, so a single crater when counting craters of at least 1 m. """
+
+    levels = np.array([0.0])
+    line = (140e3, math.radians(45.0), 3389500.0)
+    events = [_event(12, 'F', 3, 1.5e5, 3e-3, 0.42, 0.09, 10.0)]
+
+    length = 1.75e5
+    a = {'level': np.zeros(4, dtype=np.int16), 'cid': np.array([-1, 12, 12, 12], dtype=np.int16),
+        'main': np.array([True, False, False, False]), 'grain': np.zeros(4, dtype=bool),
+        'n_grains': np.ones(4, dtype=np.int32), 'mass': np.array([0.33, 0.03, 0.03, 0.03]),
+        'velocity': np.full(4, 5000.0), 'zenith': np.full(4, math.radians(47.0)), 'length': np.full(4, length)}
+    d = {key: np.array([]) for key in ('cid', 'main', 'grain', 'n_grains', 'mass', 'velocity', 'zenith', 'height',
+        'length', 'lowest', 'gamma')}
+    p = {'index': 0, 'events': events, 'line': line, 'rho': 2100.0, 'shape_factor': 1.21, 'arrive': a, 'dark': d}
+    dark_res = {key: np.zeros((0, 1)) for key in ('vel_ms', 'angle_deg', 'along_m', 'cross_m', 'response_along_m',
+        'response_right_m')}
+
+    out = runCraters(p, dark_res, levels, [(0.0, 'collins2022'), (1.5, 'collins2022')], [1, 2, 3],
+        map_level=0)
+
+    none = out[(0.0, 'collins2022', 0.5)]
+    assert none['n'][0] == 1
+    assert abs(none['d_eff'][0] - (craterDiameter(0.33, 5000.0, 43.0, 2100.0, params='collins2022')**3
+        + 3*craterDiameter(0.03, 5000.0, 43.0, 2100.0, params='collins2022')**3)**(1/3)) < 1e-9
+
+    sep = out[(1.5, 'collins2022', 0.5)]
+    assert sep['n'][0] == 4
+    assert 5.0 < sep['d_med'][0] < 200.0
+    assert out[(1.5, 'collins2022', 1.0)]['n'][0] == 1
+    assert len(out['map']['d']) == 4
+
+    # The offsets of the pieces grow with sqrt(C_S)
+    sep2 = runCraters(p, dark_res, levels, [(6.0, 'collins2022')], [1, 2, 3])[(6.0, 'collins2022', 0.5)]
+    assert abs(sep2['d_med'][0]/sep['d_med'][0] - 2.0) < 0.05
+
+
+def test_observed_clusters_summary():
+    """ The observed catalogues are summarized per range of effective diameter. """
+
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, 'clusters.csv')
+    with open(path, 'w') as f:
+        f.write("Nr,HiRiseID,UniqueSiteID,Latitude,Longitude,D_eff,N_c,d_med,e,f_L,D_max,Elevation\n")
+        for k, (deff, nc, dmed) in enumerate(((1.5, 2, 10.0), (2.5, 3, 30.0), (2.8, 5, 50.0), (8.0, 20, 90.0))):
+            f.write("{:d},ESP,1,0,0,{:g},{:d},{:g},,0.5,1.0,0\n".format(k, deff, nc, dmed))
+
+    obs = observedClusters(path, None)
+    assert obs['neidhart_deff_0_3']['n_clusters'] == 3
+    assert abs(obs['neidhart_deff_0_3']['d_med_m'][2] - 30.0) < 1e-9
+    assert abs(obs['neidhart_deff_0_2']['share_two_craters'] - 1.0) < 1e-12
+    assert obs['neidhart_deff_0_100']['n_clusters'] == 4
+
+
+
+if __name__ == "__main__":
+
+    test_separation_speed_follows_collins_equation_9()
+    test_several_fragments_keep_the_momentum()
+    test_kick_history_and_displacement()
+    test_ground_along_is_the_angle_at_the_centre()
+    test_arrival_shift_is_a_line_plane_intersection()
+    test_deflected_start_round_trip()
+    test_merging_follows_collins_equation_13()
+    test_cluster_properties_definitions()
+    test_wind_direction_convention()
+    test_wind_model_surface_height_and_free_atmosphere()
+    test_synthetic_run_craters()
+    test_observed_clusters_summary()
