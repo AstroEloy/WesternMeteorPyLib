@@ -280,7 +280,7 @@ def writeSummary(summaries, out_dir):
         ('crater_m_kite2014', 'Crater rim diameter, Kite et al. 2014 regolith (m)', '{:.2f}')):
         rows.append((label + ' 5/50/95%', [_q(summaries[lab][key], fmt) for lab in labels]))
 
-    for name in MARS_REGOLITH:
+    for name in TABLE11_REGOLITH:
         rows.append(('Crater of at least 1 m, {:s} (% of the runs and of the surface)'.format(REGOLITH_NAMES[name]),
             ['{:.1f}'.format(100*summaries[lab]['fates']['crater_1m_' + name]['p']) for lab in labels]))
 
@@ -292,7 +292,11 @@ def writeSummary(summaries, out_dir):
 
 
 # Readable names of the target parameter sets (PlanetEntryCraters.MARS_REGOLITH)
-REGOLITH_NAMES = {'williams2014': 'Williams et al. 2014 regolith', 'kite2014': 'Kite et al. 2014 regolith'}
+REGOLITH_NAMES = {'williams2014': 'Williams et al. 2014 regolith', 'kite2014': 'Kite et al. 2014 regolith',
+    'collins2022': 'Collins et al. 2022 soil'}
+
+# Target parameter sets of table 11 (the crater clusters, PlanetEntryClusters, use the soil of Collins et al. 2022)
+TABLE11_REGOLITH = ('williams2014', 'kite2014')
 
 # Colors of the fates in figure 20
 FATE_COLORS ={'ablating': '#e34948', 'dark_fast': '#f0875a', 'dark_crater': '#f5c08a', 'dark_soft': '#2a78d6',

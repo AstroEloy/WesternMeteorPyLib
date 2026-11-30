@@ -15,7 +15,8 @@ Sampled quantities:
       Grazing paths that leave the atmosphere again are kept, as their own outcome.
     - Local time: the impact point is at the angular distance z (the zenith angle at the surface) from the
       sub-radiant point, at a uniformly random azimuth. Its local solar time follows from the radiant direction,
-      the Sun and Mars's rotation axis.
+      the Sun and Mars's rotation axis, and so does the azimuth of the radiant seen from the impact point
+      (radiant_azimuth_deg, used to put the wind of the dark flight in the frame of the trajectory).
     - Atmosphere: MCD profiles at 0 N 0 E, climatology. The seasons (Ls) are interpolated in log density, and the
       diurnal variation at Ls 160 is applied on top: the ratio of the profile at the local time to the profile at
       the local time of the season profiles. The point values of the MCD web interface labelled "diurnal mean"
@@ -201,24 +202,9 @@ def sampleEncounters(a_au, e, incl, planet, n, rng, n_pool=400000, ls_range=None
     return out
 
 
-def impactPoint(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth):
-    """ Local solar time and latitude of an impact point, and of the sub-radiant point.
-
-    The frame is the planet's orbital plane with x towards the planet's vernal equinox (the direction of the Sun at
-    Ls = 0) and z along the orbit normal; the rotation axis is tilted by the obliquity towards the direction of the
-    Sun at Ls = 90 (northern summer solstice).
-
-    Arguments:
-        ls_deg: [float] Season (deg).
-        u_rtn: [ndarray] Encounter velocity in the planet's radial, transverse and normal directions (m/s).
-        obliquity_deg: [float] Obliquity (deg).
-        zenith_surface: [float] Zenith angle at the surface (rad), the angular distance from the sub-radiant point.
-        azimuth: [float] Direction from the sub-radiant point to the impact point (rad, arbitrary origin).
-
-    Return:
-        (local_time_h, latitude_deg, subradiant_local_time_h, subradiant_latitude_deg): [tuple of floats]
-
-    """
+def _impactVectors(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth):
+    """ Unit vectors of the impact geometry (see impactPoint): the Sun, the rotation pole, the planet's equatorial
+    x and y axes, the sub-radiant point and the impact point. """
 
     ls = math.radians(ls_deg)
     eps = math.radians(obliquity_deg)
@@ -242,6 +228,49 @@ def impactPoint(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth):
     e2 = np.cross(p0, e1)
 
     p = math.cos(zenith_surface)*p0 + math.sin(zenith_surface)*(math.cos(azimuth)*e1 + math.sin(azimuth)*e2)
+
+    return sun, pole, x_eq, y_eq, p0, p
+
+
+def radiantAzimuth(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth):
+    """ Azimuth of the radiant at the impact point (deg, east of north): the direction of the great circle from the
+    impact point to the sub-radiant point, where the radiant is at the zenith. The meteoroid flies towards the
+    opposite azimuth. Arguments as in impactPoint; at the sub-radiant point itself (a vertical entry) it is 0. """
+
+    _, pole, _, _, p0, p = _impactVectors(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth)
+
+    towards = p0 - np.dot(p0, p)*p
+    if np.linalg.norm(towards) < 1e-12:
+        return 0.0
+
+    north = pole - np.dot(pole, p)*p
+    north /= np.linalg.norm(north)
+    east = np.cross(pole, p)
+    east /= np.linalg.norm(east)
+
+    return math.degrees(math.atan2(np.dot(towards, east), np.dot(towards, north)))%360.0
+
+
+def impactPoint(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth):
+    """ Local solar time and latitude of an impact point, and of the sub-radiant point.
+
+    The frame is the planet's orbital plane with x towards the planet's vernal equinox (the direction of the Sun at
+    Ls = 0) and z along the orbit normal; the rotation axis is tilted by the obliquity towards the direction of the
+    Sun at Ls = 90 (northern summer solstice).
+
+    Arguments:
+        ls_deg: [float] Season (deg).
+        u_rtn: [ndarray] Encounter velocity in the planet's radial, transverse and normal directions (m/s).
+        obliquity_deg: [float] Obliquity (deg).
+        zenith_surface: [float] Zenith angle at the surface (rad), the angular distance from the sub-radiant point.
+        azimuth: [float] Direction from the sub-radiant point to the impact point (rad, arbitrary origin).
+
+    Return:
+        (local_time_h, latitude_deg, subradiant_local_time_h, subradiant_latitude_deg): [tuple of floats]
+
+    """
+
+    sun, pole, x_eq, y_eq, p0, p = _impactVectors(ls_deg, u_rtn, obliquity_deg, zenith_surface, azimuth)
 
     alpha_sun = math.atan2(np.dot(sun, y_eq), np.dot(sun, x_eq))
 
@@ -810,7 +839,8 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
     rho_start = MetSimErosion.atmDensity(study.const_earth.h_init, study.const_earth)
 
     inputs = {key: np.zeros(n) for key in ('ls', 'r_au', 'v_inf_kms', 'h_init_km', 'v_init_kms', 'zenith_deg',
-        'zenith_surface_deg', 'local_time_h', 'latitude_deg', 'subradiant_local_time_h', 'subradiant_latitude_deg')}
+        'zenith_surface_deg', 'local_time_h', 'latitude_deg', 'subradiant_local_time_h', 'subradiant_latitude_deg',
+        'radiant_azimuth_deg')}
     log_rho = np.zeros((n, len(atm_model.ht)))
 
     for i in range(n):
@@ -821,6 +851,8 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
         zenith_surface = math.asin(min(sin_zs, 1.0))
 
         lt, lat, lt_sub, lat_sub = impactPoint(enc['ls'][i], enc['u_rtn'][i], planet['obliquity_deg'],
+            zenith_surface, azimuth[i])
+        inputs['radiant_azimuth_deg'][i] = radiantAzimuth(enc['ls'][i], enc['u_rtn'][i], planet['obliquity_deg'],
             zenith_surface, azimuth[i])
 
         log_rho[i] = atm_model.logDensity(enc['ls'][i], lt, dust_storm=dust_storm)

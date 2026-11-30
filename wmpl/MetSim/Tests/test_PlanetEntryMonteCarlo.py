@@ -306,6 +306,30 @@ def test_run_constants_carry_the_chosen_trigger():
 
 
 
+from wmpl.MetSim.PlanetEntryMonteCarlo import radiantAzimuth
+
+
+def test_radiant_azimuth_is_the_bearing_to_the_subradiant_point():
+    """ The radiant azimuth at the impact point is the initial bearing of the great circle to the sub-radiant point,
+    from the latitudes and local times of impactPoint (local time grows to the east) by spherical trigonometry. """
+
+    rng = np.random.default_rng(11)
+    for _ in range(40):
+        ls = rng.uniform(0, 360)
+        u_rtn = rng.normal(0, 1, 3)
+        zs = math.radians(rng.uniform(5, 80))
+        az = rng.uniform(0, 2*math.pi)
+        lt, lat, lt_sub, lat_sub = impactPoint(ls, u_rtn, 25.19, zs, az)
+
+        p1, p2 = math.radians(lat), math.radians(lat_sub)
+        dlon = math.radians(15*(lt_sub - lt))
+        bearing = math.degrees(math.atan2(math.sin(dlon)*math.cos(p2),
+            math.cos(p1)*math.sin(p2) - math.sin(p1)*math.cos(p2)*math.cos(dlon)))%360
+
+        diff = (radiantAzimuth(ls, u_rtn, 25.19, zs, az) - bearing + 180)%360 - 180
+        assert abs(diff) < 1e-6
+
+
 if __name__ == "__main__":
 
     test_subradiant_local_time_cardinal_directions()
@@ -321,5 +345,7 @@ if __name__ == "__main__":
     test_encounters_are_drawn_by_their_rate()
     test_single_run_probability_over_the_surface()
     test_run_constants_carry_the_chosen_trigger()
+    test_radiant_azimuth_is_the_bearing_to_the_subradiant_point()
 
     print("All PlanetEntryMonteCarlo tests passed.")
+

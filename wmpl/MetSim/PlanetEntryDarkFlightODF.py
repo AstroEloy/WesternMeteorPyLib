@@ -12,7 +12,16 @@ The body is a sphere of the fragment's mass. In the 'k_matched' mode (default) i
 of OpenDarkflight at the hand-over equals MetSim's (Gamma_odf pi r^2/m = K m^(-1/3)): the dark flight starts with the
 ballistic coefficient of the luminous flight, and the drag coefficient then follows the OpenDarkflight model (dfn on
 Mars) with the Mach and Reynolds numbers. In the 'physical' mode the sphere has the density given in the input, with
-OpenDarkflight's drag from the start. There is no wind.
+OpenDarkflight's drag from the start.
+
+Optional input: the start of each case ('lat_deg', 'lon_deg'; 0 N 0 E if not given; the latitude and longitude where
+each case crosses every level are given in the output), the radiant azimuth of each case ('azimuth_deg', east of
+north; 90 if not given), and a wind
+('wind_ht_areoid_m', with 'wind_u_ms' and 'wind_v_ms', the wind towards the east and towards the north, one row
+per case). Without a wind there is none. The rows of the density and the wind can also be per run instead of per
+case, with 'case_run' giving the row of each case. The output gives, at every level, the distance flown along the
+initial direction of motion and to its right ('along_m', 'cross_m', on the ground, from the hand-over point), besides
+the speed, the flight path angle, the time and the ground distance.
 
 Usage (in the OpenDarkflight environment, with the planets branch of opendf importable):
 
@@ -92,15 +101,29 @@ def crossingStates(ht, vel, angle, levels):
     return vel_cross, angle_cross
 
 
-def writeProfile(path, ht_areoid, rho, temp, molar_mass, gas_constant):
+def windSpeedDirection(wind_u, wind_v):
+    """ Wind speed (m/s) and direction in the convention of OpenDarkflight's wind files: the direction the wind blows
+    from, in degrees east of north (a wind towards the east, wind_u > 0, blows from 270 deg). """
+
+    wind_u = np.asarray(wind_u, dtype=np.float64)
+    wind_v = np.asarray(wind_v, dtype=np.float64)
+
+    return np.hypot(wind_u, wind_v), np.degrees(np.arctan2(-wind_u, -wind_v))%360.0
+
+
+def writeProfile(path, ht_areoid, rho, temp, molar_mass, gas_constant, wind_speed=None, wind_dir=None):
     """ Write an atmosphere profile in the OpenDarkflight 'supracenter' format (height above the areoid in m,
     temperature in deg C, wind speed in m/s, wind direction in deg, pressure in hPa), with the pressure that gives
-    back exactly the density rho at the temperature temp (rho = p M/(R T)), and no wind. """
+    back exactly the density rho at the temperature temp (rho = p M/(R T)), and the wind given (speed and direction
+    as from windSpeedDirection), none by default. """
 
     pressure_hpa = np.asarray(rho)*gas_constant*np.asarray(temp)/molar_mass/100.0
+    n = len(pressure_hpa)
+    speed = np.zeros(n) if wind_speed is None else np.asarray(wind_speed, dtype=np.float64)
+    direction = np.zeros(n) if wind_dir is None else np.asarray(wind_dir, dtype=np.float64)
     with open(path, 'w') as f:
-        for h, t, p in zip(ht_areoid, temp, pressure_hpa):
-            f.write('{:10.1f} {:9.3f} {:7.3f} {:8.3f} {:.9e}\n'.format(h, t - 273.15, 0.0, 0.0, p))
+        for h, t, s, d, p in zip(ht_areoid, temp, speed, direction, pressure_hpa):
+            f.write('{:10.1f} {:9.3f} {:7.3f} {:8.3f} {:.9e}\n'.format(h, t - 273.15, s, d, p))
 
 
 def _template(path, end_ht_km):
@@ -127,11 +150,11 @@ def openDarkflightParameters(levels, work_dir):
     return DarkflightParameters(template)
 
 
-def runCase(case, profile, levels, mode, dh, work_dir, params=None):
+def runCase(case, profile, levels, mode, dh, work_dir, params=None, wind=None):
     """ Dark flight of one case.
 
     Arguments:
-        case: [dict] One row of the input (see CASE_KEYS).
+        case: [dict] One row of the input (see CASE_KEYS), with the optional 'azimuth_deg'.
         profile: [tuple] (heights above the areoid in m, density in kg/m^3, temperature in K) of the run.
         levels: [ndarray] Ground elevations above the areoid (m).
         mode: [str] 'k_matched' or 'physical' (see the module description).
@@ -140,11 +163,13 @@ def runCase(case, profile, levels, mode, dh, work_dir, params=None):
 
     Keyword arguments:
         params: [DarkflightParameters] From openDarkflightParameters(levels, ...); made here if None.
+        wind: [tuple] (wind towards the east, wind towards the north) in m/s at the heights of the profile; no wind
+            if None.
 
     Return:
-        [dict] Speed and flight path angle at each level, flight time and ground distance from the hand-over to
-            each level, the density used, and OpenDarkflight's drag coefficient and deceleration at the hand-over
-            relative to MetSim's.
+        [dict] Speed and flight path angle at each level, flight time, ground distance and the distances along and
+            to the right of the initial direction of motion from the hand-over to each level, the density used, and
+            OpenDarkflight's drag coefficient and deceleration at the hand-over relative to MetSim's.
 
     """
 
@@ -156,7 +181,9 @@ def runCase(case, profile, levels, mode, dh, work_dir, params=None):
     ht_atm, rho_atm, temp_atm = profile
     gas = planetAtmosphere('mars')
     prof_path = os.path.join(work_dir, 'profile.txt')
-    writeProfile(prof_path, ht_atm, rho_atm, temp_atm, gas['molar_mass'], RO)
+    wind_speed, wind_dir = (None, None) if wind is None else windSpeedDirection(*wind)
+    writeProfile(prof_path, ht_atm, rho_atm, temp_atm, gas['molar_mass'], RO, wind_speed=wind_speed,
+        wind_dir=wind_dir)
 
     if params is None:
         params = openDarkflightParameters(levels, work_dir)
@@ -191,30 +218,57 @@ def runCase(case, profile, levels, mode, dh, work_dir, params=None):
     gamma0 = _gammaOdf(density)
     decel_ratio = gamma0*SPHERE_AREA_FACTOR*density**(-2.0/3)/float(case['k_metsim'])
 
-    met = Meteoroid(params, 0.0, 0.0, h0, v0, 90.0, float(case['path_angle_deg']), mass, density, 'sphere')
+    azimuth = float(case.get('azimuth_deg', 90.0))
+    lat0, lon0 = float(case.get('lat_deg', 0.0)), float(case.get('lon_deg', 0.0))
+    met = Meteoroid(params, lat0, lon0, h0, v0, azimuth, float(case['path_angle_deg']), mass, density, 'sphere')
     met.integrate(atm, dh, False)
 
     ht = np.array(met.ht_data)
     vel_cross, angle_cross = crossingStates(ht, met.vel_data, met.alt_data, levels)
     time_cross, _ = crossingStates(ht, met.time_data, met.alt_data, levels)
     dist_cross, _ = crossingStates(ht, np.hypot(met.len_l_data, met.len_x_data), met.alt_data, levels)
+    along_cross, _ = crossingStates(ht, met.len_l_data, met.alt_data, levels)
+    right_cross, _ = crossingStates(ht, met.len_x_data, met.alt_data, levels)
+    lat_cross, _ = crossingStates(ht, met.lat_data, met.alt_data, levels)
+    lon_cross, _ = crossingStates(ht, met.lon_data, met.alt_data, levels)
 
     return {'vel_ms': vel_cross, 'angle_deg': angle_cross, 'time_s': time_cross, 'distance_m': dist_cross,
+        'along_m': along_cross, 'cross_m': right_cross, 'lat_deg': lat_cross, 'lon_deg': lon_cross,
         'density_kgm3': density, 'gamma_odf0': gamma0, 'decel_ratio0': decel_ratio, 'n_steps': len(ht)}
 
 
 def _runChunk(args):
-    cases, profiles, temp, ht_atm, levels, mode, dh = args
+    cases, profiles, winds, temp, ht_atm, levels, mode, dh = args
     work_dir = tempfile.mkdtemp(prefix='odf_case_')
     out = []
     try:
         params = openDarkflightParameters(levels, work_dir)
         for k in range(len(cases['index'])):
-            case = {key: cases[key][k] for key in CASE_KEYS}
-            out.append(runCase(case, (ht_atm, 10**profiles[k], temp), levels, mode, dh, work_dir, params=params))
+            case = {key: cases[key][k] for key in cases}
+            wind = None if winds is None else (winds[0][k], winds[1][k])
+            out.append(runCase(case, (ht_atm, 10**profiles[k], temp), levels, mode, dh, work_dir, params=params,
+                wind=wind))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
     return out
+
+
+def caseRows(data, a, b):
+    """ Density profiles and winds (on the heights of the density profiles) of the cases a to b of an input (see the
+    module description): (log10 density, (wind towards the east, towards the north) or None). """
+
+    rows = data['case_run'][a:b] if 'case_run' in data else np.arange(a, b)
+    log_rho = data['log10_rho'][rows]
+
+    if 'wind_u_ms' not in data:
+        return log_rho, None
+
+    # The wind components are interpolated to the heights of the density profile (constant beyond their ends)
+    ht_wind, ht_atm = data['wind_ht_areoid_m'], data['atm_ht_areoid_m']
+    wind_u = np.array([np.interp(ht_atm, ht_wind, data['wind_u_ms'][r]) for r in rows])
+    wind_v = np.array([np.interp(ht_atm, ht_wind, data['wind_v_ms'][r]) for r in rows])
+
+    return log_rho, (wind_u, wind_v)
 
 
 def runCases(cases_path, out_path, mode='k_matched', dh=10.0, nproc=3):
@@ -227,11 +281,13 @@ def runCases(cases_path, out_path, mode='k_matched', dh=10.0, nproc=3):
 
     n = len(data['index'])
     levels = data['levels_areoid_m']
+    keys = CASE_KEYS + tuple(key for key in ('azimuth_deg', 'lat_deg', 'lon_deg') if key in data)
     chunks = []
     bounds = np.linspace(0, n, max(1, min(n, 4*nproc)) + 1).astype(int)
     for a, b in zip(bounds[:-1], bounds[1:]):
         if b > a:
-            chunks.append(({key: data[key][a:b] for key in CASE_KEYS}, data['log10_rho'][a:b], data['temp_K'],
+            log_rho, winds = caseRows(data, a, b)
+            chunks.append(({key: data[key][a:b] for key in keys}, log_rho, winds, data['temp_K'],
                 data['atm_ht_areoid_m'], levels, mode, dh))
 
     t0 = time.time()
@@ -242,7 +298,7 @@ def runCases(cases_path, out_path, mode='k_matched', dh=10.0, nproc=3):
         results = [res for chunk in map(_runChunk, chunks) for res in chunk]
 
     out = {'index': data['index'], 'levels_areoid_m': levels, 'mode': np.array(mode), 'dh_m': np.array(dh)}
-    for key in ('vel_ms', 'angle_deg', 'time_s', 'distance_m'):
+    for key in ('vel_ms', 'angle_deg', 'time_s', 'distance_m', 'along_m', 'cross_m', 'lat_deg', 'lon_deg'):
         out[key] = np.array([res[key] for res in results])
     for key in ('density_kgm3', 'gamma_odf0', 'decel_ratio0', 'n_steps'):
         out[key] = np.array([res[key] for res in results])

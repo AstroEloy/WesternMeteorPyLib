@@ -56,12 +56,17 @@ ZKEYS = {
     5: 'm above 3396 km from Mars center',
     }
 
-# Variables parsed from the point output
+# Variables parsed from the point output (u: wind towards the east, v: wind towards the north)
 VARIABLES = {
     'rho': 'Density (kg/m3)',
     't': 'Temperature (K)',
     'p': 'Pressure (Pa)',
+    'u': 'W-E wind component (m/s)',
+    'v': 'S-N wind component (m/s)',
     }
+
+# Columns of the saved profiles
+CSV_COLUMNS = {'rho': 'rho_kg_m3', 't': 'T_K', 'p': 'p_Pa', 'u': 'u_m_s', 'v': 'v_m_s'}
 
 
 def queryPoint(lat, lon, alt, zkey=2, ls=160.3, scenario=1, variables=('rho', 't', 'p'), local_time=0.0,
@@ -78,7 +83,7 @@ def queryPoint(lat, lon, alt, zkey=2, ls=160.3, scenario=1, variables=('rho', 't
         zkey: [int] Height reference (see ZKEYS).
         ls: [float] Solar longitude (deg).
         scenario: [int] Dust/EUV scenario (see SCENARIOS).
-        variables: [tuple] Up to three of 'rho', 't', 'p'.
+        variables: [tuple] Up to four of the keys of VARIABLES.
         local_time: [float] Local true solar time at the point (h).
         timeout: [float] Request timeout (s).
 
@@ -171,10 +176,11 @@ def queryProfile(lat, lon, alts, zkey=2, ls=160.3, scenario=1, variables=('rho',
 
 def saveProfileCsv(file_path, rows, lat, lon, zkey=2, ls=160.3, scenario=1, variables=('rho', 't', 'p'),
     local_time=0.0):
-    """ Save a profile to CSV (height in m, density in kg/m^3, temperature in K, pressure in Pa), with the
-    provenance as '#' comment lines. Points without a value (below the surface) are left out. """
+    """ Save a profile to CSV (height in m, density in kg/m^3, temperature in K, pressure in Pa, wind components in
+    m/s; see CSV_COLUMNS), with the provenance as '#' comment lines. Points without a value (below the surface) are
+    left out. """
 
-    names = {'rho': 'rho_kg_m3', 't': 'T_K', 'p': 'p_Pa'}
+    names = CSV_COLUMNS
     version = next((row['mcd_version'] for row in rows if row.get('mcd_version')), 'unknown')
 
     with open(file_path, 'w', newline='') as f:

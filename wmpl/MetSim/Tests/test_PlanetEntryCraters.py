@@ -11,9 +11,9 @@ from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MARS_REGOLITH, MIN_CR
 
 def test_perseverance_balance_mass_craters():
     """ The 77.5 kg tungsten cruise balance masses of Perseverance hit Mars at about 3.8 km/s, 10 deg from the
-    horizontal, and made craters about 6 m across; both parameter sets give 4.7-4.8 m, within 25%. """
+    horizontal, and made craters about 6 m across; the three parameter sets give 4.7-5.0 m, within 25%. """
 
-    for params, expected in (('williams2014', 4.8), ('kite2014', 4.7)):
+    for params, expected in (('williams2014', 4.8), ('kite2014', 4.7), ('collins2022', 4.95)):
         diameter = craterDiameter(77.5, 3816.0, 10.0, 19250.0, params=params)
         assert abs(diameter - expected) < 0.05
         assert abs(diameter/6.0 - 1) < 0.25

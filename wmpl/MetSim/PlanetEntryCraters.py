@@ -1,15 +1,17 @@
 """ Size of the crater made by a piece that hits the ground of Mars, from the pi-group scaling of Holsapple (1993), in
 the form of Holsapple and Housen (2007), with the parameters of the Martian regolith used for small primary craters
-by Williams et al. (2014) and by Kite et al. (2014). Only the vertical component of the impact speed is used (the
-excavation efficiency of an oblique impact scales as v sin(angle), Kite et al. 2014), and the rim diameter is 1.3
-times the diameter of the transient crater at the ground level.
+by Williams et al. (2014) and by Kite et al. (2014), and the weak granular soil that Collins et al. (2022) set from
+the craters of the Perseverance balance masses and used to model the crater clusters of Mars. Only the vertical
+component of the impact speed is used (the excavation efficiency of an oblique impact scales as v sin(angle), Kite
+et al. 2014), and the rim diameter is 1.3 times the diameter of the transient crater at the ground level.
 
 Below 0.5 km/s no hypervelocity crater forms (Popova et al. 2003; Williams et al. 2014): the piece lands, and the
 crater diameter is not computed (NaN).
 
 Check: the two 77.5 kg tungsten cruise balance masses of Perseverance hit Mars at about 3.8 km/s, 10 deg from the
 horizontal, and made craters about 6 m across (Fernando et al., see the PlanetEntry literature review); this scaling
-gives 4.8 m (Williams et al. 2014 parameters) and 4.7 m (Kite et al. 2014), see Tests/test_PlanetEntryCraters.py.
+gives 4.8 m (Williams et al. 2014 parameters), 4.7 m (Kite et al. 2014) and 4.9 m (Collins et al. 2022), see
+Tests/test_PlanetEntryCraters.py.
 
 References:
     Holsapple, K. A. (1993). The scaling of impact processes in planetary sciences. Annual Review of Earth and
@@ -23,6 +25,10 @@ References:
 
     Kite, E. S., Williams, J.-P., Lucas, A., Aharonson, O. (2014). Low palaeopressure of the martian atmosphere
     estimated from the size distribution of ancient craters. Nature Geoscience, 7(5), 335-339.
+
+    Collins, G. S., Newland, E. L., Schwarz, D., Coleman, M., McMullan, S., Daubar, I. J., Miljkovic, K., Neidhart,
+    T., Sansom, E. (2022). Meteoroid fragmentation in the Martian atmosphere and the formation of crater clusters.
+    Journal of Geophysical Research: Planets, 127(7), e2021JE007149.
 
     Popova, O., Nemtchinov, I., Hartmann, W. K. (2003). Bolides in the present and past martian atmosphere and effects
     on cratering processes. Meteoritics & Planetary Science, 38(6), 905-925.
@@ -43,6 +49,8 @@ MARS_REGOLITH = {
     'williams2014': {'K1': 0.24, 'K2': 1.0, 'mu': 0.41, 'nu': 0.4, 'Y': 65e3, 'rho_target': 2000.0, 'Kr': 1.1,
         'rim_factor': 1.3},
     'kite2014': {'K1': 0.132, 'K2': 0.26, 'mu': 0.41, 'nu': 0.4, 'Y': 65e3, 'rho_target': 2000.0, 'Kr': 1.1,
+        'rim_factor': 1.3},
+    'collins2022': {'K1': 0.133, 'K2': 1.0, 'mu': 0.41, 'nu': 0.4, 'Y': 50e3, 'rho_target': 1500.0, 'Kr': 1.25,
         'rim_factor': 1.3},
     }
 
