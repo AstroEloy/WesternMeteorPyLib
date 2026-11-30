@@ -421,11 +421,14 @@ def darkFlightStudy(study, mc_dir, out_dir, odf_python, odf_path=None, mode='k_m
         time_s=fates['time_s'], distance_m=fates['distance_m'],
         **{'crater_m_' + name: d for name, d in fates['crater_m'].items()})
 
+    # The hand-over of the main fragments (none if the main fragment never stops ablating above the ground)
+    n_dark = len(cases['index'])
     summary = summarizeFates(fates, weights)
     summary.update({'n_runs': int(len(data['ls'])), 'trigger': str(data.get('trigger', 'dyn_pressure')),
-        'mode': mode, 'n_dark_cases': int(len(cases['index'])),
-        'handover_density_kgm3': [float(q) for q in np.percentile(dark['density_kgm3'], [5, 50, 95])],
-        'handover_decel_ratio_max_dev': float(np.max(np.abs(dark['decel_ratio0'] - 1))),
+        'mode': mode, 'n_dark_cases': int(n_dark),
+        'handover_density_kgm3': [float(q) for q in np.percentile(dark['density_kgm3'], [5, 50, 95])] if n_dark
+            else None,
+        'handover_decel_ratio_max_dev': float(np.max(np.abs(dark['decel_ratio0'] - 1))) if n_dark else None,
         'opendf_path': str(dark['opendf_path'])})
 
     return summary, fates, weights
