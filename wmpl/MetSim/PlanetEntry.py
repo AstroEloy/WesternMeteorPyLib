@@ -1177,6 +1177,169 @@ def _styleAxes(ax):
         ax.spines[spine].set_color(COLOR_MUTED)
 
 
+# Legend positions inside an axes, in the order they are tried by keepLegendsOffData
+LEGEND_LOCS = ('upper right', 'upper left', 'lower left', 'lower right', 'center right', 'center left',
+    'upper center', 'lower center', 'center')
+
+
+def _densify(xy, step_px=2.0):
+    """ Points along a polyline in display coordinates, at most step_px apart (non-finite points break it). """
+
+    xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    out = []
+    good = np.all(np.isfinite(xy), axis=1)
+    for start, stop in _runs(good):
+        part = xy[start:stop]
+        if len(part) < 2:
+            out.append(part)
+            continue
+        seg = np.diff(part, axis=0)
+        n = np.clip(np.ceil(np.hypot(seg[:, 0], seg[:, 1])/step_px).astype(int), 1, 5000)
+        idx = np.repeat(np.arange(len(seg)), n)
+        first = np.repeat(np.cumsum(n) - n, n)
+        frac = (np.arange(len(idx)) - first)/n[idx]
+        out.append(np.vstack([part[idx] + seg[idx]*frac[:, None], part[-1:]]))
+
+    return np.vstack(out) if out else np.zeros((0, 2))
+
+
+def _runs(mask):
+    """ (start, stop) of the runs of True in a boolean array. """
+
+    edges = np.diff(np.r_[0, mask.astype(np.int8), 0])
+    return zip(np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0])
+
+
+def _drawnData(ax):
+    """ What a legend must not cover in an axes, in display coordinates: points along the lines (also reference lines
+    and step histograms) and the markers, and the boxes of the bars and other filled shapes. Spans across the whole
+    axes (shaded bands) and filled areas between curves are not counted. """
+
+    from matplotlib.collections import LineCollection, PathCollection
+    import matplotlib.patches as mpatches
+
+    points, boxes = [], []
+
+    for line in ax.get_lines():
+        if not line.get_visible():
+            continue
+        xy = line.get_transform().transform(np.asarray(line.get_xydata(), dtype=np.float64))
+        if (line.get_linestyle() not in ('None', 'none', '', ' ')) and (line.get_linewidth() > 0):
+            points.append(_densify(xy))
+        else:
+            points.append(xy[np.all(np.isfinite(xy), axis=1)])
+
+    for coll in ax.collections:
+        if not coll.get_visible():
+            continue
+        if isinstance(coll, LineCollection):
+            for seg in coll.get_segments():
+                points.append(_densify(coll.get_transform().transform(seg)))
+        elif isinstance(coll, PathCollection) and len(coll.get_offsets()):
+            xy = coll.get_offset_transform().transform(np.asarray(coll.get_offsets(), dtype=np.float64))
+            points.append(xy[np.all(np.isfinite(xy), axis=1)])
+
+    for patch in ax.patches:
+        if (not patch.get_visible()) or (patch.get_data_transform() in (ax.get_xaxis_transform(),
+                ax.get_yaxis_transform())):
+            continue
+        if isinstance(patch, mpatches.StepPatch) or (not patch.get_fill()):
+            for poly in patch.get_path().to_polygons(closed_only=False):
+                points.append(_densify(patch.get_transform().transform(poly)))
+        else:
+            boxes.append(patch.get_window_extent())
+
+    pts = np.vstack(points) if points else np.zeros((0, 2))
+
+    # Only what is drawn: the data are clipped to the axes
+    area = ax.bbox
+    pts = pts[(pts[:, 0] >= area.x0) & (pts[:, 0] <= area.x1) & (pts[:, 1] >= area.y0) & (pts[:, 1] <= area.y1)]
+    from matplotlib.transforms import Bbox
+    boxes = [box for box in (Bbox.intersection(b, area) for b in boxes) if box is not None]
+
+    return pts, boxes
+
+
+def _legendOverlap(fig, legend, renderer):
+    """ Number of drawn points and boxes of every axes of the figure under the legend. """
+
+    box = legend.get_window_extent(renderer)
+    x0, y0, x1, y1 = box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1
+
+    count = 0
+    for ax in fig.axes:
+        pts, boxes = _drawnData(ax)
+        if len(pts):
+            count += int(np.sum((pts[:, 0] > x0) & (pts[:, 0] < x1) & (pts[:, 1] > y0) & (pts[:, 1] < y1)))
+        for b in boxes:
+            if (min(b.x1, x1) - max(b.x0, x0) > 1) and (min(b.y1, y1) - max(b.y0, y0) > 1):
+                count += 1
+
+    return count
+
+
+def keepLegendsOffData(fig, verbose=True):
+    """ Move every legend of the figure that covers drawn data (lines, markers, histograms, bars) of any of its axes:
+    first to the free places inside its axes (LEGEND_LOCS), then, with more room above the data (the upper limit of a
+    linear y axis raised), to the upper places, and if nothing works, below its axes. Call it on the finished figure
+    (after tight_layout), just before saving.
+
+    Return:
+        [list] (axes index, what was done) for every legend moved.
+
+    """
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    moved = []
+
+    for k, ax in enumerate(fig.axes):
+
+        legend = ax.get_legend()
+        if (legend is None) or (not legend.get_visible()):
+            continue
+        if _legendOverlap(fig, legend, renderer) == 0:
+            continue
+
+        legend.set_bbox_to_anchor(None)
+        done = None
+        for loc in LEGEND_LOCS:
+            legend.set_loc(loc)
+            if _legendOverlap(fig, legend, renderer) == 0:
+                done = loc
+                break
+
+        if (done is None) and (ax.get_yscale() == 'linear') and (not ax.yaxis_inverted()):
+            y0, y1 = ax.get_ylim()
+            # The ticks stay those of the data range (no tick in the room made for the legend)
+            ticks = [t for t in ax.get_yticks() if y0 - 1e-9*abs(y1 - y0) <= t <= y1 + 1e-9*abs(y1 - y0)]
+            for extra in (0.15, 0.3, 0.5, 0.8):
+                ax.set_ylim(y0, y1 + extra*(y1 - y0))
+                ax.set_yticks(ticks)
+                for loc in ('upper right', 'upper left', 'upper center'):
+                    legend.set_loc(loc)
+                    if _legendOverlap(fig, legend, renderer) == 0:
+                        done = '{:s}, y axis {:.0f}% higher'.format(loc, 100*extra)
+                        break
+                if done:
+                    break
+            if done is None:
+                ax.set_ylim(y0, y1)
+
+        if done is None:
+            legend.set_loc('upper center')
+            legend.set_bbox_to_anchor((0.5, -0.14), transform=ax.transAxes)
+            fig.tight_layout()
+            fig.canvas.draw()
+            done = 'below the axes' + ('' if _legendOverlap(fig, legend, renderer) == 0 else ' (STILL COVERS DATA)')
+
+        moved.append((k, done))
+        if verbose:
+            print("  Legend of axes {:d} moved: {:s}".format(k, done))
+
+    return moved
+
+
 def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_beg, mag_end, traj, planet_name,
     file_path):
     """ Absolute magnitude vs height: Earth observations and simulation, planet simulation (nominal and speed
@@ -1229,6 +1392,7 @@ def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_be
     ax.legend(fontsize=8, loc='upper right', frameon=False)
 
     fig.tight_layout()
+    keepLegendsOffData(fig)
     fig.savefig(file_path, dpi=200)
     plt.close(fig)
 
@@ -1280,6 +1444,7 @@ def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_nam
     ax.legend(fontsize=8, loc='upper right', frameon=False)
 
     fig.tight_layout()
+    keepLegendsOffData(fig)
     fig.savefig(file_path, dpi=200)
     plt.close(fig)
 
@@ -1314,6 +1479,7 @@ def plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, fil
     ax_v.legend(fontsize=8, loc='upper left', frameon=False)
 
     fig.tight_layout()
+    keepLegendsOffData(fig)
     fig.savefig(file_path, dpi=200)
     plt.close(fig)
 
@@ -1350,6 +1516,7 @@ def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, p
     ax.legend(fontsize=8, loc='center left', frameon=False)
 
     fig.tight_layout()
+    keepLegendsOffData(fig)
     fig.savefig(file_path, dpi=200)
     plt.close(fig)
 

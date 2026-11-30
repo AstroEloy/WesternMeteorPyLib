@@ -48,6 +48,7 @@ import matplotlib.transforms
 from wmpl.MetSim.PlanetEntry import PLANETS, setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
     entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
 import wmpl.MetSim.MetSimErosion as MetSimErosion
+from wmpl.MetSim.PlanetEntry import keepLegendsOffData
 
 
 # Colors (validated default palette: blue and red slots), neutral inks for observations and guides
@@ -97,6 +98,9 @@ def _panelLabel(ax, label):
 
 
 def _save(fig, out_dir, name):
+    """ Save the figure as PNG and PDF, with no legend covering the data (PlanetEntry.keepLegendsOffData). """
+
+    keepLegendsOffData(fig)
     paths = []
     for ext in ('png', 'pdf'):
         path = os.path.join(out_dir, '{:s}.{:s}'.format(name, ext))
