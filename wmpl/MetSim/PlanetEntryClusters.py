@@ -526,11 +526,18 @@ def grainSeparations(p, rng_seed):
         fid = int(group['id'][r])
         if fid not in vectors:
             m_g, m_p = group['birth_mass'][r], group['birth_parent_mass'][r]
-            r_ratio = ((m_p/group['birth_parent_rho'][r])/(m_g/group['birth_rho'][r]))**(1.0/3)
-            v_rel = math.sqrt(1.5*max(r_ratio, 1.0/r_ratio)*group['birth_air_density'][r]/group['birth_rho'][r])
             n = int(group['n_grains'][r])
             phi = np.random.default_rng(list(rng_seed[:2]) + [GRAIN_SEED, fid]).uniform(0, 2*math.pi, n)
-            vectors[fid] = v_rel*m_p/(m_p + m_g)*np.column_stack([np.cos(phi), np.sin(phi)])
+
+            # A fragment without mass left releases the grains left in its bins as it ends: they fly on with it (the
+            #   share of the grain, m_parent/(m_parent + m_grain), goes to 0 faster than the ratio of the radii grows)
+            if m_p > 0:
+                r_ratio = ((m_p/group['birth_parent_rho'][r])/(m_g/group['birth_rho'][r]))**(1.0/3)
+                v_rel = math.sqrt(1.5*max(r_ratio, 1.0/r_ratio)*group['birth_air_density'][r]
+                    /group['birth_rho'][r])*m_p/(m_p + m_g)
+            else:
+                v_rel = 0.0
+            vectors[fid] = v_rel*np.column_stack([np.cos(phi), np.sin(phi)])
         return vectors[fid]
 
     a, d = p['arrive'], p['dark']

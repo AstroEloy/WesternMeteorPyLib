@@ -516,6 +516,12 @@ def test_grain_separation_follows_collins_equation_9():
     assert len(np.unique(np.round(phi, 9))) == 8
     assert np.allclose(own_a[2], own_a[1]*(1.765e5 - 1.5e5)/(1.75e5 - 1.5e5), rtol=1e-12, atol=0)
 
+    # The grains left in the bins of a fragment without mass left fly on with it
+    p0, _, _ = _grainRun()
+    p0['arrive']['birth_parent_mass'][1:] = 0.0
+    own0 = grainSeparations(p0, [1, 0, 2026])[0]
+    assert np.array_equal(own0[1], np.zeros((8, 2)))
+
     # Another grain group has other azimuths, another run too; the same run again the same ones
     p2, _, _ = _grainRun()
     p2['arrive']['id'][1:] = 78
