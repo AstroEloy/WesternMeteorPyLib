@@ -86,6 +86,7 @@ from __future__ import print_function, division, absolute_import
 import argparse
 import csv
 import glob
+import hashlib
 import heapq
 import json
 import math
@@ -958,6 +959,48 @@ def deflectedCases(cases):
     return out
 
 
+def casesDigest(cases, **settings):
+    """ SHA-256 of the dark flight cases (every array, with its name, type and shape) and of the settings of the
+    flights, to tell whether saved flights were made from them. (clusterStudy leaves out the deflections, which
+    only make the starts of the deflected pass, already in its cases.) """
+
+    sha = hashlib.sha256()
+    for key in sorted(cases):
+        arr = np.ascontiguousarray(np.asarray(cases[key]))
+        sha.update('{:s}|{:s}|{:s}|'.format(key, str(arr.dtype), str(arr.shape)).encode())
+        sha.update(arr.tobytes())
+    sha.update(json.dumps(settings, sort_keys=True).encode())
+
+    return sha.hexdigest()
+
+
+def darkFlightsToRun(dark_path, digest, rerun=False):
+    """ Whether the dark flights of the cases of the given digest (casesDigest) have to be flown, or those saved in
+    dark_path can be used: they are flown if there are none, if asked (rerun), or if the saved ones were made from
+    other cases (the digest saved next to them, dark_path + '.sha256'); saved flights without a digest (an earlier
+    version) are used as they are.
+
+    Return:
+        (fly, note): [bool] Whether to fly them, [str] what was found (None if nothing to say).
+
+    """
+
+    if not os.path.exists(dark_path):
+        return True, None
+
+    saved = None
+    if os.path.exists(dark_path + '.sha256'):
+        with open(dark_path + '.sha256') as f:
+            saved = f.read().strip()
+
+    if saved is None:
+        return bool(rerun), "no digest of its cases (an earlier version), used as it is"
+    if saved != digest:
+        return True, "made from other cases, flown again"
+
+    return bool(rerun), None
+
+
 def darkResponses(cases, dark, dark_deflected):
     """ Shift of the landing point at every level (m, along the motion and to its right) that the deflection for
     C_S = 1 gives, from the two passes of OpenDarkflight.
@@ -1481,15 +1524,23 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
 
     cases = darkCases(study, pieces, inputs, log_rho, atm_model.ht, wind_model, levels, int(data['seed']))
 
-    # Two passes of the dark flights: the pieces as MetSim leaves them, and deflected for C_S = 1
+    # Two passes of the dark flights: the pieces as MetSim leaves them, and deflected for C_S = 1. The flights saved
+    #   by an earlier run are used again if they were made from the same cases (their digest)
     dark = {}
     for name, pass_cases in (('', cases), ('_deflected', deflectedCases(cases))):
         cases_path = os.path.join(out_dir, 'clusters_cases{:s}_{:s}{:s}.npz'.format(name, label, tag))
         np.savez_compressed(cases_path, **pass_cases)
         dark_path = os.path.join(out_dir, 'clusters_darkflight{:s}_{:s}{:s}.npz'.format(name, label, tag))
-        if rerun or not os.path.exists(dark_path):
+        digest = casesDigest({key: val for key, val in pass_cases.items() if key not in ('kick_offset_m',
+            'kick_tilt_rad')}, mode='k_matched', dh=DARK_DH)
+        fly, note = darkFlightsToRun(dark_path, digest, rerun=rerun)
+        if note:
+            print("  {:s}: {:s}".format(os.path.basename(dark_path), note), flush=True)
+        if fly:
             runOpenDarkflight(cases_path, dark_path, odf_python, odf_path=odf_path, mode='k_matched', dh=DARK_DH,
                 nproc=nproc)
+        with open(dark_path + '.sha256', 'w') as f:
+            f.write(digest + '\n')
         with np.load(dark_path, allow_pickle=False) as npz:
             dark[name] = {key: npz[key] for key in npz.files}
         if not np.array_equal(dark[name]['index'], cases['index']):

@@ -13,7 +13,7 @@ import numpy as np
 from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
     clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, darkResponses, \
-    assembleClusters, pieceDeflections, grainSeparations, WIND_FREE_ABOVE
+    assembleClusters, pieceDeflections, grainSeparations, casesDigest, darkFlightsToRun, WIND_FREE_ABOVE
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
 
@@ -622,6 +622,25 @@ def test_dark_grains_land_at_their_own_places():
         assert np.allclose(y_d, 4.0 - scale*2.0 + scale*offset[:, 0], rtol=0, atol=1e-6)
 
 
+def test_saved_dark_flights_are_used_only_for_their_cases():
+    """ Dark flights saved for other cases are flown again; without a digest (an earlier version) they are used. """
+
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, 'flights.npz')
+    assert darkFlightsToRun(path, 'abc') == (True, None)
+
+    open(path, 'w').close()
+    fly, note = darkFlightsToRun(path, 'abc')
+    assert (not fly) and ('earlier' in note)
+
+    with open(path + '.sha256', 'w') as f:
+        f.write('abc\n')
+    assert darkFlightsToRun(path, 'abc') == (False, None)
+    assert darkFlightsToRun(path, 'abc', rerun=True)[0]
+    fly, note = darkFlightsToRun(path, 'abd')
+    assert fly and ('other cases' in note)
+
+
 def test_grain_pieces_need_their_birth():
     """ Grain pieces saved without their birth (before MetSim recorded it) stop the run. """
 
@@ -632,6 +651,18 @@ def test_grain_pieces_need_their_birth():
         assert False
     except ValueError as e:
         assert 'birth' in str(e)
+
+
+def test_cases_digest_tells_other_cases():
+    """ The digest of the dark flight cases changes with any value or setting, and not otherwise. """
+
+    cases = {'ht_areoid_m': np.array([5000.0, 6000.0]), 'kick_offset_m': np.zeros((2, 2))}
+    ref = casesDigest(cases, mode='k_matched', dh=50.0)
+    assert casesDigest({key: val.copy() for key, val in cases.items()}, mode='k_matched', dh=50.0) == ref
+    other = {key: val.copy() for key, val in cases.items()}
+    other['kick_offset_m'][1, 0] = 1e-9
+    assert casesDigest(other, mode='k_matched', dh=50.0) != ref
+    assert casesDigest(cases, mode='k_matched', dh=10.0) != ref
 
 
 def test_observed_clusters_summary():
@@ -674,5 +705,7 @@ if __name__ == "__main__":
     test_grain_takes_the_deflection_of_its_parent_until_its_release()
     test_grains_of_a_group_make_their_own_craters()
     test_dark_grains_land_at_their_own_places()
+    test_saved_dark_flights_are_used_only_for_their_cases()
     test_grain_pieces_need_their_birth()
+    test_cases_digest_tells_other_cases()
     test_observed_clusters_summary()
