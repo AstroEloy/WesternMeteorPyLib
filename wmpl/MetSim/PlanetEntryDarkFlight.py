@@ -281,8 +281,8 @@ def writeSummary(summaries, out_dir):
         rows.append((label + ' 5/50/95%', [_q(summaries[lab][key], fmt) for lab in labels]))
 
     for name in MARS_REGOLITH:
-        rows.append(('Crater of at least 1 m ({:s}) (%)'.format(name), ['{:.1f}'.format(
-            100*summaries[lab]['fates']['crater_1m_' + name]['p']) for lab in labels]))
+        rows.append(('Crater of at least 1 m, {:s} (% of the runs and of the surface)'.format(REGOLITH_NAMES[name]),
+            ['{:.1f}'.format(100*summaries[lab]['fates']['crater_1m_' + name]['p']) for lab in labels]))
 
     with open(os.path.join(out_dir, 'table11_darkflight_craters.csv'), 'w', newline='') as f:
         writer = csv.writer(f)
@@ -291,8 +291,11 @@ def writeSummary(summaries, out_dir):
             writer.writerow([label] + vals)
 
 
+# Readable names of the target parameter sets (PlanetEntryCraters.MARS_REGOLITH)
+REGOLITH_NAMES = {'williams2014': 'Williams et al. 2014 regolith', 'kite2014': 'Kite et al. 2014 regolith'}
+
 # Colors of the fates in figure 20
-FATE_COLORS = {'ablating': '#e34948', 'dark_fast': '#f0875a', 'dark_crater': '#f5c08a', 'dark_soft': '#2a78d6',
+FATE_COLORS ={'ablating': '#e34948', 'dark_fast': '#f0875a', 'dark_crater': '#f5c08a', 'dark_soft': '#2a78d6',
     'escaped': '#8a8984', 'ablated': '#d9d8d3'}
 
 FATE_LABELS = {'ablating': 'Arrives still ablating', 'dark_fast': 'Dark flight, lands at 1.5 km/s or faster',
@@ -329,7 +332,7 @@ def makeDarkFlightFigure(results, out_dir):
         ax.axvline(v/1000, color=COLOR_OBS, linewidth=0.8, linestyle=':')
     ax.set_xlabel('Landing speed after the dark flight (km/s)')
     ax.set_ylabel('Probability per km/s (over runs and surface)')
-    ax.legend(fontsize=8, frameon=False)
+    ax.legend(fontsize=8, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=1)
     _panelLabel(ax, 'a')
 
     ax = axes[1]
@@ -345,11 +348,12 @@ def makeDarkFlightFigure(results, out_dir):
                     color='white' if fate in ('ablating', 'dark_soft', 'escaped') else COLOR_OBS)
             left += p
     ax.set_yticks(range(len(names)))
-    ax.set_yticklabels(names, fontsize=8)
+    # Two lines per label: tight_layout gives every gap between the panels the width this one needs
+    ax.set_yticklabels([name.replace(', ', ',\n', 1) for name in names], fontsize=8)
     ax.invert_yaxis()
     ax.set_xlim(0, 100)
     ax.set_xlabel('Share of the runs and of the surface (%)')
-    ax.legend(fontsize=7.5, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=2)
+    ax.legend(fontsize=7.5, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=1)
     _panelLabel(ax, 'b')
 
     ax = axes[2]
@@ -364,6 +368,9 @@ def makeDarkFlightFigure(results, out_dir):
             linewidth=1.6, label=label)
     ax.set_xlabel('Crater rim diameter (m), main fragment')
     ax.set_ylabel('Probability per m (over runs and surface)')
+    ax.set_ylim(0, 1.3*ax.get_ylim()[1])
+    ax.text(0.98, 0.97, 'Lines as in a\n' + REGOLITH_NAMES['williams2014'], transform=ax.transAxes, ha='right',
+        va='top', fontsize=8, color=COLOR_OBS)
     _panelLabel(ax, 'c')
 
     fig.tight_layout()
