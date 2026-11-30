@@ -724,6 +724,17 @@ def spawnGrains(const, frag_parent, m_grain, n_grains, keep_eroding=False, disru
     frag_child.id = const.total_fragments
     const.total_fragments += 1
 
+    # Where the grains are released and by which fragment, kept with the records of the run (e.g. for the lateral
+    #   separation of every grain from the fragment it comes from, PlanetEntryClusters): the time, length along
+    #   the path and height of the release, the mass and density of one grain then, whether the parent is the main
+    #   fragment, its complex_id and, for a new fragment of an F or EF entry, which of them it is (serial), and its
+    #   mass and density
+    if recordsOn(const):
+        frag_child.birth = {'time': const.total_time, 'length': frag_parent.length, 'height': frag_parent.h,
+            'mass': m_grain, 'rho': frag_child.rho, 'parent_main': bool(frag_parent.main),
+            'parent_complex_id': frag_parent.complex_id, 'parent_serial': getattr(frag_parent, 'serial', None),
+            'parent_mass': frag_parent.m, 'parent_rho': frag_parent.rho}
+
 
     return frag_child
 
@@ -1088,6 +1099,13 @@ def localZenithAngle(const, length, velocity=None, v_grav_drop=0.0):
 
 
 
+def recordsOn(const):
+    """ Whether the run keeps records of its fragments (const.record_terminated or const.record_heights). """
+
+    return bool(getattr(const, 'record_terminated', False)) or (getattr(const, 'record_heights', None) is not None)
+
+
+
 def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
     """ Record a fragment which is stopped with mass left in const.terminated_fragments (see
         Constants.record_terminated).
@@ -1124,6 +1142,7 @@ def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
         'length': frag.length,
         'dyn_press': frag.dyn_press,
         'lowest_height_crossed': getattr(frag, 'lowest_height_crossed', None),
+        'birth': getattr(frag, 'birth', None),
         })
 
 
@@ -1172,6 +1191,7 @@ def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_star
         'length': length,
         'zenith_angle_local': localZenithAngle(const, length, velocity, frag.v_grav_drop),
         'rho': frag.rho,
+        'birth': getattr(frag, 'birth', None),
         })
 
 
@@ -1403,6 +1423,11 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
 
                         # Assign the complex fragmentation ID
                         frag_new.complex_id = frag_entry.id
+
+                        # Which of the new fragments of the entry it is (they share the ID of the parent), for the
+                        #   grains it releases (see spawnGrains)
+                        if recordsOn(const):
+                            frag_new.serial = frag_num
 
                         # Assign the mass to the new fragment
                         frag_new.m = new_frag_mass
