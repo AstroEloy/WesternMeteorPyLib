@@ -12,6 +12,11 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       momentum is kept: the main fragment recoils. The pieces of an entry with several fragments separate from the
       main fragment one after the other (each from the main fragment's motion after the earlier ones). A fragment
       keeps the deflection of the main fragment before it was made.
+      Every grain (eroded, of a dust entry, or left in the bins of an ending fragment) separates in the same way
+      from the fragment that released it, at its release (MetSim records the birth of every grain group): r1/r2
+      the ratio of the radii of the parent and the grain then, rho_m the density of the grain, the grain taking
+      the share m_parent/(m_parent + m_grain) of the relative speed; the recoil of the parent is neglected. It
+      keeps the deflection of its parent up to the release, and each grain of a group has its own azimuth.
       While a piece still ablates, its path stays straight (drag only), so its offset across the original path
       grows as the deflection angle times the length flown. C_S is not known: 0.13 from the theory of the bow shocks
       of two fragments (Artemieva & Shuvalov, as quoted by Collins et al. 2022), 0.6-2.2 calibrated by Collins et
@@ -27,7 +32,12 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       with it, and for any C_S the landing point is the undeflected one plus sqrt(C_S) times the shift of the
       second flight. (A first-order formula for straight paths was off by up to ~100 m for long dark flights,
       against < 1 m for most fast landings.) The height step is 50 m (against 10 m, landing speeds change by
-      < 0.1 m/s and distances by ~1 m).
+      < 0.1 m/s and distances by ~1 m). A grain group is flown with the deflection it inherited; the own
+      separation of each grain shifts its landing by its offset at the hand-over, as for a crossing just below it,
+      leaving out the turn of its velocity. Against a flight of OpenDarkflight with the own separation (1500 dark
+      grains of a fit with grains of grams, at the levels where they make craters, a median 1.8 km below the
+      hand-over), this shift is off by 8 m (median; 30 m at the 95th percentile) for shifts of 82 m (median), i.e.
+      9% (20%) of the shift.
     - Craters: PlanetEntryCraters at every impact of at least 0.5 km/s, with the weak soil of Collins et al. (2022)
       (nominal; also the regolith of Williams et al. 2014 and Kite et al. 2014). Craters that overlap are merged
       into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et
@@ -1133,7 +1143,8 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
                     continue
 
                 # Dark grains: the shift of the landing that their own separation gives is that of their offset at
-                #   the hand-over, as for a crossing just below it (see darkResponses)
+                #   the hand-over, as for a crossing just below it (see darkResponses), without the turn of the
+                #   velocity (see the module description)
                 offset = own_d[r][0]
                 xs.extend((float(x) + scale*offset[:, 1]/math.cos(d['zenith'][r])).tolist())
                 ys.extend((float(y) + scale*offset[:, 0]).tolist())

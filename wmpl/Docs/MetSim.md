@@ -234,6 +234,11 @@ default. The first one stops fragments, the three records do not change the run:
 - `record_heights`: records the state of every fragment crossing these heights (e.g. ground elevations) in
   `height_crossings`, interpolated within the step, so that one run down to the lowest ground gives the
   arrival at every elevation.
+
+  With either of these records, every grain group keeps its birth (`birth` in its records): the time, length
+  along the path and height of its release, the mass and density of one grain then, and the fragment that
+  released it (whether it is the main fragment, its `complex_id` and, for a new fragment of an F or EF entry,
+  which of them it is, its mass and density).
 - `deposition_bin`: records, per height bin, the mass ablated (`deposition_mass`), the energy given to the
   air (`deposition_energy`: the kinetic energy which the drag and the ablation take from the fragments, never
   negative) and the work of gravity on the fragments (`deposition_gravity_work`). The initial mass is the
