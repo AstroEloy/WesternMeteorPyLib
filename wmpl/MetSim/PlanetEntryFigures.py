@@ -100,7 +100,8 @@ def _panelLabel(ax, label):
 def _save(fig, out_dir, name):
     """ Save the figure as PNG and PDF, with no legend covering the data (PlanetEntry.keepLegendsOffData). """
 
-    keepLegendsOffData(fig)
+    for k, done in keepLegendsOffData(fig, verbose=False):
+        print("  {:s}: legend of axes {:d} moved {:s}".format(name, k, done))
     paths = []
     for ext in ('png', 'pdf'):
         path = os.path.join(out_dir, '{:s}.{:s}'.format(name, ext))

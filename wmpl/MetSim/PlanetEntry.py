@@ -1211,14 +1211,19 @@ def _runs(mask):
 
 
 def _drawnData(ax):
-    """ What a legend must not cover in an axes, in display coordinates: points along the lines (also reference lines
-    and step histograms) and the markers, and the boxes of the bars and other filled shapes. Spans across the whole
-    axes (shaded bands) and filled areas between curves are not counted. """
+    """ What a legend must not cover in an axes, in display coordinates: points along the lines (also reference lines,
+    step histograms and the edges of the shaded areas between curves) and the markers, and the boxes of the bars,
+    other filled shapes and the texts. Spans across the whole axes (background bands) are not counted. """
 
-    from matplotlib.collections import LineCollection, PathCollection
+    from matplotlib.collections import LineCollection, PathCollection, PolyCollection
     import matplotlib.patches as mpatches
 
     points, boxes = [], []
+
+    renderer = ax.figure.canvas.get_renderer()
+    for text in ax.texts:
+        if text.get_visible() and text.get_text().strip():
+            boxes.append(text.get_window_extent(renderer))
 
     for line in ax.get_lines():
         if not line.get_visible():
@@ -1238,6 +1243,10 @@ def _drawnData(ax):
         elif isinstance(coll, PathCollection) and len(coll.get_offsets()):
             xy = coll.get_offset_transform().transform(np.asarray(coll.get_offsets(), dtype=np.float64))
             points.append(xy[np.all(np.isfinite(xy), axis=1)])
+        elif isinstance(coll, PolyCollection):
+            for path in coll.get_paths():
+                for poly in path.to_polygons(closed_only=False):
+                    points.append(_densify(coll.get_transform().transform(poly)))
 
     for patch in ax.patches:
         if (not patch.get_visible()) or (patch.get_data_transform() in (ax.get_xaxis_transform(),
@@ -1260,11 +1269,12 @@ def _drawnData(ax):
     return pts, boxes
 
 
-def _legendOverlap(fig, legend, renderer):
-    """ Number of drawn points and boxes of every axes of the figure under the legend. """
+def _legendOverlap(fig, legend, renderer, clearance=3.0):
+    """ Number of drawn points and boxes of every axes of the figure under the legend, or closer to it than
+    clearance (display pixels). """
 
     box = legend.get_window_extent(renderer)
-    x0, y0, x1, y1 = box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1
+    x0, y0, x1, y1 = box.x0 - clearance, box.y0 - clearance, box.x1 + clearance, box.y1 + clearance
 
     count = 0
     for ax in fig.axes:
