@@ -185,7 +185,29 @@ compares the triggers and gives the change from Earth to Mars of the nominal run
 `PlanetEntryDarkFlight` continues a main fragment which stops ablating above the ground with OpenDarkflight
 (its Mars branch, run in its own environment), starting with the drag of MetSim at that point; and
 `PlanetEntryCraters` gives the crater of each impact (pi-group scaling of Holsapple 1993 with Martian regolith
-parameters).
+parameters). `PlanetEntryVisibility` gives how bright the entry looks to cameras on the ground and in orbit,
+and the ground area from which a camera would detect it. `PlanetEntryClusters` follows every piece to the
+ground: the lateral separation of the fragments (Collins et al. 2022), the dark flight in the wind of the
+Mars Climate Database, the crater of each piece, and the clusters as counted on HiRISE images, compared with
+the catalogues of Neidhart et al. (2021) and Podobnaya et al. (2026).
+
+`wmpl.MetSim.PlanetEntryStudy` runs all these steps for any fitted fireball whose orbit crosses that of Mars,
+from its MetSim fit, its trajectory and, optionally, its light curve:
+
+```
+python -m wmpl.MetSim.PlanetEntryStudy event_sim_fit.json --pickle event_trajectory.pickle \
+    --lc event_light_curve.csv --out event_mars --odf-python <python of OpenDarkflight> \
+    --odf-path <directory of its opendf package> --workers 3 --nproc 3
+```
+
+The Mars inputs, which do not depend on the fireball, are in `wmpl/share/mars_mcd` (the profiles and winds of
+the Mars Climate Database) and `wmpl/share/mars_crater_catalogs`, with their sources in a README file in each
+folder. Each step runs in its own process, at niceness 10 (`--nice`) and with `OMP_NUM_THREADS=1` unless the
+environment sets it, and writes its log to `<out>/logs`. `<out>/study_manifest.json` records the inputs with their SHA-256, the git commit of the code,
+the settings, and the command, time and exit status of every step. The study stops at the first step that
+fails, and `--steps` runs some steps only (e.g. the clusters again on the Monte Carlo runs already in `<out>`).
+The figures keep the axis ranges of the Winchcombe study and widen an axis only where another fireball goes
+past it.
 
 A fragmentation entry can be performed when a quantity of the main fragment reaches a value, instead of at a
 height: `trigger_quantity` is `'dyn_pressure'`, `'energy_per_area'` or `'energy_per_mass'` (the aerodynamic
