@@ -5,6 +5,7 @@ from __future__ import print_function, division, absolute_import
 
 import math
 import os
+import sys
 import tempfile
 
 import numpy as np
@@ -12,7 +13,7 @@ import numpy as np
 from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
     clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, darkResponses, \
-    assembleClusters, WIND_FREE_ABOVE
+    assembleClusters, pieceDeflections, grainSeparations, WIND_FREE_ABOVE
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
 
@@ -468,6 +469,171 @@ def test_assembly_in_several_processes():
         assert abs(x_dark[0] - groundAlong(p['dark']['length'][0], p['line'], 0.0) - (900.0 + p['index'])) < 1e-6
 
 
+def _grainRun(events=(), parent_main=True, parent_cid=-1, parent_serial=-1, n_grains=8):
+    """ A run with the main fragment and a group of n grains of 20 g arriving still ablating at the ground, released
+    at 150 km along the path by a 0.5 kg fragment (the main one by default) where the air density was 1e-3 kg/m^3;
+    the grain group is recorded at two levels. """
+
+    levels = np.array([0.0, -1000.0])
+    line = (140e3, math.radians(45.0), 3389500.0)
+    nan, n = np.nan, 3
+    a = {'level': np.array([0, 0, 1], dtype=np.int16), 'cid': np.array([-1, parent_cid, parent_cid], dtype=np.int16),
+        'main': np.array([True, False, False]), 'grain': np.array([False, True, True]),
+        'n_grains': np.array([1, n_grains, n_grains], dtype=np.int32), 'mass': np.array([0.33, 0.02, 0.02]),
+        'velocity': np.full(n, 5000.0), 'zenith': np.full(n, math.radians(47.0)),
+        'length': np.array([1.75e5, 1.75e5, 1.765e5]), 'id': np.array([0, 77, 77], dtype=np.int64),
+        'birth_length': np.array([nan, 1.5e5, 1.5e5]), 'birth_mass': np.array([nan, 0.025, 0.025]),
+        'birth_rho': np.array([nan, 3000.0, 3000.0]), 'birth_air_density': np.array([nan, 1e-3, 1e-3]),
+        'birth_parent_main': np.array([False, parent_main, parent_main]),
+        'birth_parent_cid': np.array([-1, parent_cid, parent_cid], dtype=np.int16),
+        'birth_parent_serial': np.array([-1, parent_serial, parent_serial], dtype=np.int16),
+        'birth_parent_mass': np.array([nan, 0.5, 0.5]), 'birth_parent_rho': np.array([nan, 2100.0, 2100.0])}
+    d = {key: np.array([]) for key in ('cid', 'main', 'grain', 'n_grains', 'mass', 'velocity', 'zenith', 'height',
+        'length', 'lowest', 'gamma', 'id', 'birth_length')}
+    p = {'index': 0, 'events': list(events), 'line': line, 'rho': 2100.0, 'shape_factor': 1.21, 'arrive': a,
+        'dark': d}
+    dark_res = {key: np.zeros((0, len(levels))) for key in ('vel_ms', 'angle_deg', 'along_m', 'cross_m',
+        'response_along_m', 'response_right_m')}
+
+    return p, dark_res, levels
+
+
+def test_grain_separation_follows_collins_equation_9():
+    """ Every grain separates from the fragment that released it as Collins et al. (2022), equation 9, gives for the
+    pair at the release (the radii of the masses and densities then), taking the share m_parent/(m_parent + m_grain),
+    at its own azimuth, the same at every level; the offset grows from the release. """
+
+    p, _, _ = _grainRun()
+    own_a, _ = grainSeparations(p, [1, 0, 2026])
+    assert own_a[0] is None and own_a[1].shape == (8, 2)
+
+    r_ratio = ((0.5/2100.0)/(0.025/3000.0))**(1/3)
+    v_rel = math.sqrt(1.5*r_ratio*1e-3/3000.0)*0.5/0.525
+    assert np.allclose(np.hypot(own_a[1][:, 0], own_a[1][:, 1]), v_rel*(1.75e5 - 1.5e5), rtol=1e-12, atol=0)
+
+    # Eight azimuths, the same at the other level (the offsets in proportion to the length since the release)
+    phi = np.arctan2(own_a[1][:, 1], own_a[1][:, 0])
+    assert len(np.unique(np.round(phi, 9))) == 8
+    assert np.allclose(own_a[2], own_a[1]*(1.765e5 - 1.5e5)/(1.75e5 - 1.5e5), rtol=1e-12, atol=0)
+
+    # Another grain group has other azimuths, another run too; the same run again the same ones
+    p2, _, _ = _grainRun()
+    p2['arrive']['id'][1:] = 78
+    assert not np.allclose(grainSeparations(p2, [1, 0, 2026])[0][1], own_a[1])
+    assert not np.allclose(grainSeparations(p, [1, 1, 2026])[0][1], own_a[1])
+    assert np.array_equal(grainSeparations(p, [1, 0, 2026])[0][1], own_a[1])
+
+
+def test_grain_takes_the_deflection_of_its_parent_until_its_release():
+    """ A grain eroded by the main fragment has the main fragment's recoils from before its release, not those after
+    it; a grain of the second new fragment of an F entry has that fragment's separation. """
+
+    events = [_event(3, 'F', 2, 1.0e5, 3e-4, 1.0, 0.2, 5.0), _event(4, 'F', 1, 1.6e5, 1e-3, 0.7, 0.1, 8.0)]
+    rng_seed = [1, 0, 2026]
+    main_kicks, child_kicks = separationKicks(events, 2100.0, np.random.default_rng(rng_seed))
+
+    p, _, _ = _grainRun(events)
+    off_a, _ = pieceDeflections(p, rng_seed)
+    recoil = [vec for _, s, vec in main_kicks if s == 1.0e5][0]
+    assert np.allclose(off_a[1], recoil*(1.75e5 - 1.0e5), rtol=1e-12, atol=0)
+
+    # The main fragment itself has both recoils
+    later = [vec for _, s, vec in main_kicks if s == 1.6e5][0]
+    assert np.allclose(off_a[0], recoil*(1.75e5 - 1.0e5) + later*(1.75e5 - 1.6e5), rtol=1e-12, atol=0)
+
+    p, _, _ = _grainRun(events, parent_main=False, parent_cid=3, parent_serial=1)
+    off_a, _ = pieceDeflections(p, rng_seed)
+    assert np.allclose(off_a[1], child_kicks[(3, 1)][2]*(1.75e5 - 1.0e5), rtol=1e-12, atol=0)
+    assert not np.allclose(child_kicks[(3, 1)][2], child_kicks[(3, 0)][2])
+
+
+def test_grains_of_a_group_make_their_own_craters():
+    """ The grains of a group hit the ground at their own places, around the place of the group, at distances that
+    grow as sqrt(C_S); without separation they hit one place. """
+
+    module = sys.modules['wmpl.MetSim.PlanetEntryClusters']
+    p, dark_res, levels = _grainRun()
+    captured = []
+    merge = module.mergeCraters
+
+    def _capture(x, y, diam):
+        captured.append((np.array(x), np.array(y), np.array(diam)))
+        return merge(x, y, diam)
+
+    module.mergeCraters = _capture
+    try:
+        runCraters(p, dark_res, levels[:1], [(0.0, 'collins2022'), (1.5, 'collins2022'), (6.0, 'collins2022')],
+            [1, 0, 2026])
+    finally:
+        module.mergeCraters = merge
+
+    # The main crater and eight grain craters, for every C_S
+    assert [len(c[0]) for c in captured] == [9, 9, 9]
+    x0, y0 = captured[0][0][1:], captured[0][1][1:]
+    assert np.all(x0 == x0[0]) and np.all(y0 == y0[0])
+    d15 = np.hypot(captured[1][0][1:] - x0[0], captured[1][1][1:] - y0[0])
+    d60 = np.hypot(captured[2][0][1:] - x0[0], captured[2][1][1:] - y0[0])
+    assert np.all(d15 > 1.0) and len(np.unique(np.round(captured[1][0][1:], 6))) == 8
+    assert np.allclose(d60, 2.0*d15, rtol=1e-9, atol=0)
+
+
+def test_dark_grains_land_at_their_own_places():
+    """ The grains of a dark group land around the landing of the group, shifted by their own offsets at the hand-over
+    (up-and-forward over cos(zenith) along the path, right across), in proportion to sqrt(C_S). """
+
+    module = sys.modules['wmpl.MetSim.PlanetEntryClusters']
+    p, _, levels = _grainRun(n_grains=1)
+    nan = np.nan
+    p['dark'] = {'cid': np.array([-1], dtype=np.int16), 'main': np.array([False]), 'grain': np.array([True]),
+        'n_grains': np.array([6], dtype=np.int32), 'mass': np.array([0.05]), 'velocity': np.array([3000.0]),
+        'zenith': np.array([math.radians(50.0)]), 'height': np.array([2000.0]), 'length': np.array([1.72e5]),
+        'lowest': np.array([nan]), 'gamma': np.array([0.8]), 'id': np.array([91], dtype=np.int64),
+        'birth_length': np.array([1.4e5]), 'birth_mass': np.array([0.06]), 'birth_rho': np.array([3000.0]),
+        'birth_air_density': np.array([2e-3]), 'birth_parent_main': np.array([True]),
+        'birth_parent_cid': np.array([-1], dtype=np.int16), 'birth_parent_serial': np.array([-1], dtype=np.int16),
+        'birth_parent_mass': np.array([0.6]), 'birth_parent_rho': np.array([2100.0])}
+    dark_res = {'vel_ms': np.array([[1800.0]]), 'angle_deg': np.array([[60.0]]), 'along_m': np.array([[900.0]]),
+        'cross_m': np.array([[4.0]]), 'response_along_m': np.array([[3.0]]), 'response_right_m': np.array([[-2.0]])}
+
+    _, own_d = grainSeparations(p, [1, 0, 2026])
+    offset = own_d[0][0]
+    assert offset.shape == (6, 2)
+    assert np.allclose(own_d[0][1]*(1.72e5 - 1.4e5), offset, rtol=1e-12, atol=0)
+
+    captured = []
+    merge = module.mergeCraters
+
+    def _capture(x, y, diam):
+        captured.append((np.array(x), np.array(y)))
+        return merge(x, y, diam)
+
+    module.mergeCraters = _capture
+    try:
+        runCraters(p, dark_res, levels[:1], [(0.0, 'collins2022'), (1.5, 'collins2022')], [1, 0, 2026])
+    finally:
+        module.mergeCraters = merge
+
+    # The main crater, the grain arrival, and the six dark grains
+    for (x, y), c_s in zip(captured, (0.0, 1.5)):
+        x_d, y_d = x[-6:], y[-6:]
+        scale = math.sqrt(c_s)
+        x_group = groundAlong(1.72e5, p['line'], 0.0) + 900.0 + scale*3.0
+        assert np.allclose(x_d, x_group + scale*offset[:, 1]/math.cos(math.radians(50.0)), rtol=0, atol=1e-6)
+        assert np.allclose(y_d, 4.0 - scale*2.0 + scale*offset[:, 0], rtol=0, atol=1e-6)
+
+
+def test_grain_pieces_need_their_birth():
+    """ Grain pieces saved without their birth (before MetSim recorded it) stop the run. """
+
+    p, _, _ = _grainRun()
+    del p['arrive']['birth_length']
+    try:
+        pieceDeflections(p, [1, 0, 2026])
+        assert False
+    except ValueError as e:
+        assert 'birth' in str(e)
+
+
 def test_observed_clusters_summary():
     """ The observed catalogues are summarized per range of effective diameter. """
 
@@ -504,4 +670,9 @@ if __name__ == "__main__":
     test_dark_shift_between_the_two_hand_overs()
     test_craters_need_a_position()
     test_assembly_in_several_processes()
+    test_grain_separation_follows_collins_equation_9()
+    test_grain_takes_the_deflection_of_its_parent_until_its_release()
+    test_grains_of_a_group_make_their_own_craters()
+    test_dark_grains_land_at_their_own_places()
+    test_grain_pieces_need_their_birth()
     test_observed_clusters_summary()

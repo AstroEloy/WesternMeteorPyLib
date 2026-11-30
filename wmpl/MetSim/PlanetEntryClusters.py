@@ -97,6 +97,7 @@ import warnings
 import numpy as np
 from scipy.spatial import cKDTree
 
+from wmpl.MetSim.MetSimErosion import atmDensity
 from wmpl.MetSim.PlanetEntry import setupStudy, runSim, loadAtmosphereTable
 from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, sampleInputs, taskConstants, levelOutcomes, \
     crossedLevel, weightedQuantiles, MIN_PIECE_MASS
@@ -112,6 +113,10 @@ NOMINAL_COEFF = 1.5
 # Soils: the nominal one, and the others given at the nominal C_S
 NOMINAL_SOIL = 'collins2022'
 OTHER_SOILS = ('williams2014', 'kite2014')
+
+# Seed of the azimuths of the separations of the grains, after the run's seed and index (those of the fragments use
+#   2026, see runSeed)
+GRAIN_SEED = 2027
 
 # Smallest craters counted (rim diameter, m): the HiRISE mapping of the new clusters, and the sub-metre limit
 MIN_CRATER_MAPPED = 1.0
@@ -209,6 +214,31 @@ def runPieces(task):
     arrive = [rec for rec in rc.height_crossings if rec['mass'] >= MIN_PIECE_MASS]
     dark = [rec for rec in rc.terminated_fragments if (rec['reason'] == 'v_kill') and (rec['mass'] >= MIN_PIECE_MASS)]
 
+    # Where every grain group was released (MetSim's birth of the grains), with the air density there (once per
+    #   group, which is recorded at every level it crosses)
+    air_density = {}
+
+    def _births(recs):
+        births = [rec.get('birth') or {} for rec in recs]
+        for rec, birth in zip(recs, births):
+            if ('height' in birth) and (rec['id'] not in air_density):
+                air_density[rec['id']] = atmDensity(birth['height'], rc)
+        return {
+            'id': np.array([rec['id'] for rec in recs], dtype=np.int64),
+            'birth_length': np.array([b.get('length', np.nan) for b in births], dtype=np.float64),
+            'birth_mass': np.array([b.get('mass', np.nan) for b in births], dtype=np.float64),
+            'birth_rho': np.array([b.get('rho', np.nan) for b in births], dtype=np.float64),
+            'birth_air_density': np.array([air_density.get(rec['id'], np.nan) if b else np.nan
+                for rec, b in zip(recs, births)], dtype=np.float64),
+            'birth_parent_main': np.array([bool(b.get('parent_main', False)) for b in births]),
+            'birth_parent_cid': np.array([-1 if b.get('parent_complex_id') is None else int(b['parent_complex_id'])
+                for b in births], dtype=np.int16),
+            'birth_parent_serial': np.array([-1 if b.get('parent_serial') is None else int(b['parent_serial'])
+                for b in births], dtype=np.int16),
+            'birth_parent_mass': np.array([b.get('parent_mass', np.nan) for b in births], dtype=np.float64),
+            'birth_parent_rho': np.array([b.get('parent_rho', np.nan) for b in births], dtype=np.float64),
+            }
+
     return {
         'index': task['index'],
         'n_pieces_arrive': out['n_pieces_arrive'],
@@ -226,6 +256,7 @@ def runPieces(task):
             'velocity': np.array([rec['velocity'] for rec in arrive], dtype=np.float64),
             'zenith': np.array([rec['zenith_angle_local'] for rec in arrive], dtype=np.float64),
             'length': np.array([rec['length'] for rec in arrive], dtype=np.float64),
+            **_births(arrive),
             },
         'dark': {
             'cid': np.array([_cid(rec) for rec in dark], dtype=np.int16),
@@ -240,6 +271,7 @@ def runPieces(task):
             'lowest': np.array([np.nan if rec['lowest_height_crossed'] is None else rec['lowest_height_crossed']
                 for rec in dark], dtype=np.float64),
             'gamma': np.array([gammaAt(rc, rec['time']) for rec in dark], dtype=np.float64),
+            **_births(dark),
             },
         }
 
@@ -417,9 +449,39 @@ def displacement(hist, length):
     return offset, tilt
 
 
+def grainHistory(group, r, events, main_kicks, child_kicks):
+    """ The deflections a grain group (record r of the arrivals or the dark pieces) took before it was released:
+    those of the fragment that released it, up to the release. The main fragment has its recoils; a new fragment of
+    an F or EF entry has the recoils of the main fragment before the entry and its own separation at the entry (the
+    one of its serial); the auxiliary fragment of a dust entry, the recoils before the entry. """
+
+    if group['birth_parent_main'][r]:
+        hist = [(length, vec) for _, length, vec in main_kicks]
+    else:
+        hist = kickHistory(False, int(group['birth_parent_cid'][r]), max(int(group['birth_parent_serial'][r]), 0),
+            events, main_kicks, child_kicks)
+
+    return [(s, vec) for s, vec in hist if s < group['birth_length'][r]]
+
+
+def _hasBirths(group, r):
+    """ Whether record r of a group of pieces is a grain released with a recorded birth; raise for a grain without
+    one (pieces saved before MetSim recorded the births of the grains). """
+
+    if not group['grain'][r]:
+        return False
+    if ('birth_length' not in group) or not np.isfinite(group['birth_length'][r]):
+        raise ValueError("A grain piece has no birth (pieces saved before MetSim recorded the release of the grains): "
+            "rerun the pieces (delete pieces_<label>.npz)")
+
+    return True
+
+
 def pieceDeflections(p, rng_seed):
     """ Deflections of the pieces of a run for C_S = 1 (the azimuths drawn with rng_seed): the offset of every
-    arrival record at its length, and the (offset, tilt) of every dark piece at its hand-over. """
+    arrival record at its length, and the (offset, tilt) of every dark piece at its hand-over. A grain has the
+    deflections of the fragment that released it, up to the release (grainHistory); its own separation is given by
+    grainSeparations. """
 
     events = p['events']
     main_kicks, child_kicks = separationKicks(events, p['rho'], np.random.default_rng(rng_seed))
@@ -432,12 +494,56 @@ def pieceDeflections(p, rng_seed):
         ord_a[rows] = pieceOrdinals(a['cid'][rows], a['main'][rows], a['grain'][rows])
     ord_d = pieceOrdinals(d['cid'], d['main'], d['grain'])
 
-    off_a = [displacement(kickHistory(bool(a['main'][r]), int(a['cid'][r]), int(ord_a[r]), events, main_kicks,
-        child_kicks), a['length'][r])[0] for r in range(len(a['mass']))]
-    kick_d = [displacement(kickHistory(bool(d['main'][r]), int(d['cid'][r]), int(ord_d[r]), events, main_kicks,
-        child_kicks), d['length'][r]) for r in range(len(d['mass']))]
+    def _hist(group, r, ordinal):
+        if _hasBirths(group, r):
+            return grainHistory(group, r, events, main_kicks, child_kicks)
+        return kickHistory(bool(group['main'][r]), int(group['cid'][r]), ordinal, events, main_kicks, child_kicks)
+
+    off_a = [displacement(_hist(a, r, int(ord_a[r])), a['length'][r])[0] for r in range(len(a['mass']))]
+    kick_d = [displacement(_hist(d, r, int(ord_d[r])), d['length'][r]) for r in range(len(d['mass']))]
 
     return off_a, kick_d
+
+
+def grainSeparations(p, rng_seed):
+    """ The separation of every grain from the fragment that released it, for C_S = 1: Collins et al. (2022),
+    equation 9, for the pair at the release, v_S/v = sqrt(1.5 (r_parent/r_grain) rho_air/rho_grain), of which the
+    grain takes the share m_parent/(m_parent + m_grain) (the recoil of the parent is neglected: the grains are much
+    lighter, and those of a group recoil in all directions). Each of the n grains of a group has its own azimuth,
+    drawn from the run's seed and the group's ID, so the same at every level the group crosses.
+
+    Return:
+        (own_a, own_d): [list] for every arrival record, None (not a grain) or the offsets (n, 2) of its grains at
+            the record's length; [list] for every dark piece, None or the (offsets (n, 2), tilts (n, 2)) of its
+            grains at the hand-over. Components to the right and up-and-forward, as the deflections.
+
+    """
+
+    vectors = {}
+
+    def _vectors(group, r):
+        fid = int(group['id'][r])
+        if fid not in vectors:
+            m_g, m_p = group['birth_mass'][r], group['birth_parent_mass'][r]
+            r_ratio = ((m_p/group['birth_parent_rho'][r])/(m_g/group['birth_rho'][r]))**(1.0/3)
+            v_rel = math.sqrt(1.5*max(r_ratio, 1.0/r_ratio)*group['birth_air_density'][r]/group['birth_rho'][r])
+            n = int(group['n_grains'][r])
+            phi = np.random.default_rng(list(rng_seed[:2]) + [GRAIN_SEED, fid]).uniform(0, 2*math.pi, n)
+            vectors[fid] = v_rel*m_p/(m_p + m_g)*np.column_stack([np.cos(phi), np.sin(phi)])
+        return vectors[fid]
+
+    a, d = p['arrive'], p['dark']
+    own_a = [_vectors(a, r)*max(a['length'][r] - a['birth_length'][r], 0.0) if _hasBirths(a, r) else None
+        for r in range(len(a['mass']))]
+    own_d = []
+    for r in range(len(d['mass'])):
+        if _hasBirths(d, r):
+            vec = _vectors(d, r)
+            own_d.append((vec*max(d['length'][r] - d['birth_length'][r], 0.0), vec))
+        else:
+            own_d.append(None)
+
+    return own_a, own_d
 
 
 def runSeed(seed, index):
@@ -911,6 +1017,7 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
     """
 
     off_a, _ = pieceDeflections(p, rng_seed)
+    own_a, own_d = grainSeparations(p, rng_seed)
     line = p['line']
     n_lev = len(levels)
 
@@ -952,8 +1059,16 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
                 if not np.isfinite(dia):
                     continue
                 x, y = arrivalPosition(a['length'][r], a['zenith'][r], level, line, scale*off_a[r])
-                for _ in range(int(a['n_grains'][r])):
-                    xs.append(x); ys.append(y); ds.append(dia); dk.append(False)
+                if own_a[r] is None:
+                    for _ in range(int(a['n_grains'][r])):
+                        xs.append(x); ys.append(y); ds.append(dia); dk.append(False)
+                    continue
+
+                # Grains: each at its own place, by its separation from the fragment that released it
+                xs.extend((x + scale*own_a[r][:, 1]/math.cos(a['zenith'][r])).tolist())
+                ys.extend((y + scale*own_a[r][:, 0]).tolist())
+                ds.extend([dia]*len(own_a[r]))
+                dk.extend([False]*len(own_a[r]))
 
             for r in rows_d:
                 dia = crat_d[soil][r][k]
@@ -962,8 +1077,18 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
                 x, y = darkPosition(d['length'][r], level, line, dark_res['along_m'][r][k],
                     dark_res['cross_m'][r][k], dark_res['response_along_m'][r][k],
                     dark_res['response_right_m'][r][k], scale)
-                for _ in range(int(d['n_grains'][r])):
-                    xs.append(float(x)); ys.append(float(y)); ds.append(dia); dk.append(True)
+                if own_d[r] is None:
+                    for _ in range(int(d['n_grains'][r])):
+                        xs.append(float(x)); ys.append(float(y)); ds.append(dia); dk.append(True)
+                    continue
+
+                # Dark grains: the shift of the landing that their own separation gives is that of their offset at
+                #   the hand-over, as for a crossing just below it (see darkResponses)
+                offset = own_d[r][0]
+                xs.extend((float(x) + scale*offset[:, 1]/math.cos(d['zenith'][r])).tolist())
+                ys.extend((float(y) + scale*offset[:, 0]).tolist())
+                ds.extend([dia]*len(offset))
+                dk.extend([True]*len(offset))
 
             if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
                 raise ValueError("Craters without a position in run {:d} at level {:.0f} m".format(int(p['index']),
