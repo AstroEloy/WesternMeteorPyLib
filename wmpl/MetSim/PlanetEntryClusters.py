@@ -854,14 +854,32 @@ def deflectedCases(cases):
 
 def darkResponses(cases, dark, dark_deflected):
     """ Shift of the landing point at every level (m, along the motion and to its right) that the deflection for
-    C_S = 1 gives, from the two passes of OpenDarkflight. """
+    C_S = 1 gives, from the two passes of OpenDarkflight.
+
+    The deflection moves the hand-over point up or down (deflectedStart), so a level just below the hand-over of the
+    undeflected piece can be above that of the deflected one: there the deflected piece still ablates, and it
+    crosses the level on its straight path, shifted as the ablating pieces are (arrivalPosition): by the offset
+    up-and-forward over cos(zenith) along the path, and by the offset to the right across it. (Within 250 m below
+    both hand-overs, this differs from the shift of OpenDarkflight by 0.2-0.4 m (median) for shifts of 40-50 m in the
+    Winchcombe Monte Carlos.)
+
+    """
 
     azimuth = np.asarray(cases['azimuth_deg'], dtype=np.float64)[:, None]
     heading = np.radians(azimuth + 180.0)
     north = np.radians(dark_deflected['lat_deg'] - dark['lat_deg'])*ODF_RADIUS
     east = np.radians(dark_deflected['lon_deg'] - dark['lon_deg'])*ODF_RADIUS
+    along = north*np.cos(heading) + east*np.sin(heading)
+    right = -north*np.sin(heading) + east*np.cos(heading)
 
-    return north*np.cos(heading) + east*np.sin(heading), -north*np.sin(heading) + east*np.cos(heading)
+    # Levels between the two hand-overs: the deflected piece crosses them still ablating
+    above = np.isfinite(dark['lat_deg']) & ~np.isfinite(dark_deflected['lat_deg'])
+    rows, cols = np.nonzero(above)
+    zenith = np.radians(90.0 - np.asarray(cases['path_angle_deg'], dtype=np.float64)[rows])
+    along[rows, cols] = cases['kick_offset_m'][rows, 1]/np.cos(zenith)
+    right[rows, cols] = cases['kick_offset_m'][rows, 0]
+
+    return along, right
 
 ### ###
 
@@ -947,6 +965,9 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
                 for _ in range(int(d['n_grains'][r])):
                     xs.append(float(x)); ys.append(float(y)); ds.append(dia); dk.append(True)
 
+            if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
+                raise ValueError("Craters without a position in run {:d} at level {:.0f} m".format(int(p['index']),
+                    level))
             mx, my, md_ = mergeCraters(xs, ys, ds)
 
             for md in min_diams:

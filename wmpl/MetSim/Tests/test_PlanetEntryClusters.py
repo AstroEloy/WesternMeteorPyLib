@@ -11,8 +11,8 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
-    clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, assembleClusters, \
-    WIND_FREE_ABOVE
+    clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, darkResponses, \
+    assembleClusters, WIND_FREE_ABOVE
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
 
@@ -404,6 +404,42 @@ def _darkRun(index, response=0.0):
     return p, dark_res, levels
 
 
+def test_dark_shift_between_the_two_hand_overs():
+    """ Where the deflection moves the hand-over below a level that the undeflected piece reaches dark, the shift at
+    that level is the offset of the ablating crossing (up-and-forward over cos(zenith) along, right across); the
+    other levels keep the shift of OpenDarkflight, and the levels above both hand-overs stay without one. """
+
+    azimuth, path_angle = 200.0, 30.0
+    cases = {'azimuth_deg': np.array([azimuth]), 'path_angle_deg': np.array([path_angle]),
+        'kick_offset_m': np.array([[3.0, -8.0]])}
+    lat0, lon0 = np.array([[np.nan, 1e-4, 2e-4, 3e-4]]), np.array([[np.nan, 1e-4, 1e-4, 1e-4]])
+    lat1, lon1 = np.array([[np.nan, np.nan, 2.5e-4, 3.6e-4]]), np.array([[np.nan, np.nan, 1.2e-4, 0.9e-4]])
+    along, right = darkResponses(cases, {'lat_deg': lat0, 'lon_deg': lon0}, {'lat_deg': lat1, 'lon_deg': lon1})
+
+    assert np.isnan(along[0, 0]) and np.isnan(right[0, 0])
+    assert abs(along[0, 1] - (-8.0/math.cos(math.radians(90.0 - path_angle)))) < 1e-9
+    assert abs(right[0, 1] - 3.0) < 1e-12
+    ref = deflectionResponse(lat0[0, 2:], lon0[0, 2:], lat1[0, 2:], lon1[0, 2:], azimuth)
+    assert np.allclose(along[0, 2:], ref[0], rtol=1e-12, atol=0) and np.allclose(right[0, 2:], ref[1], rtol=1e-12,
+        atol=0)
+
+
+def test_craters_need_a_position():
+    """ A crater without a position (a dark piece without its shift) stops the run instead of being left out of the
+    merging and of the impact site. """
+
+    p, dark_res, levels = _darkRun(0)
+    out = runCraters(p, dark_res, levels, [(1.5, 'collins2022')], [1, 2, 3])
+    assert out[(1.5, 'collins2022', 0.5)]['n'][0] >= 4
+
+    p, dark_res, levels = _darkRun(0, response=np.nan)
+    try:
+        runCraters(p, dark_res, levels, [(1.5, 'collins2022')], [1, 2, 3])
+        assert False
+    except ValueError as e:
+        assert 'position' in str(e)
+
+
 def test_assembly_in_several_processes():
     """ The runs assembled in two processes give what one process gives, in the order of the runs. """
 
@@ -465,5 +501,7 @@ if __name__ == "__main__":
     test_wind_direction_convention()
     test_wind_model_surface_height_and_free_atmosphere()
     test_synthetic_run_craters()
+    test_dark_shift_between_the_two_hand_overs()
+    test_craters_need_a_position()
     test_assembly_in_several_processes()
     test_observed_clusters_summary()
