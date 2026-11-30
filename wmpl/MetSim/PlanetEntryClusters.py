@@ -1343,10 +1343,18 @@ def observedClusters(neidhart_csv=None, podobnaya_xlsx=None, d_eff_bins=((0, 2),
                 }
 
     if podobnaya_xlsx:
-        import pandas
-        df = pandas.read_excel(podobnaya_xlsx)
-        n_cr = df.iloc[:, 4].to_numpy(dtype=np.float64)
-        d_eff = df.iloc[:, 6].to_numpy(dtype=np.float64)
+        # The summary table of the catalogue (Extended Catalog_Summary.xlsx, or the same as CSV as in wmpl/share):
+        #   the number of craters and the effective diameter are its 5th and 7th columns
+        if podobnaya_xlsx.lower().endswith('.csv'):
+            with open(podobnaya_xlsx, encoding='utf-8') as f:
+                table = list(csv.reader(f))[1:]
+            n_cr = np.array([float(r[4]) if r[4].strip() else np.nan for r in table])
+            d_eff = np.array([float(r[6]) if r[6].strip() else np.nan for r in table])
+        else:
+            import pandas
+            df = pandas.read_excel(podobnaya_xlsx)
+            n_cr = df.iloc[:, 4].to_numpy(dtype=np.float64)
+            d_eff = df.iloc[:, 6].to_numpy(dtype=np.float64)
         for lo, hi in d_eff_bins:
             sel = (d_eff >= lo) & (d_eff < hi) & np.isfinite(n_cr)
             if not np.any(sel):
