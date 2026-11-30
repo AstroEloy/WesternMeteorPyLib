@@ -1117,35 +1117,39 @@ def makeClusterFigure(results, observed, out_dir, neidhart_csv=None):
             'a dark flight', transform=ax.transAxes, fontsize=8, va='bottom', color=COLOR_OBS)
         _panelLabel(ax, 'ab'[labels.index(label)])
 
-    # (c) Outcomes
+    # (c) Single craters and clusters among the impacts that make a crater (as the observed share), with the share
+    #   of the impacts that make none in the label
     ax = axes[1][0]
     bar_labels = []
     row = 0
     for label in labels:
         for md in (MIN_CRATER_MAPPED, MIN_CRATER_SUBMETRE):
             c = results[label]['summary']['combos'][_key(NOMINAL_COEFF, NOMINAL_SOIL, md)]
+            with_crater = c['single']['p'] + c['cluster']['p']
             left = 0.0
-            for name, color in (('cluster', COLOR_PLANET), ('single', '#f5c08a'), ('none', '#d9d8d3')):
-                p = 100*c[name]['p']
+            for name, color in (('cluster', COLOR_PLANET), ('single', '#f5c08a')):
+                p = 100*c[name]['p']/with_crater if with_crater > 0 else 0.0
                 ax.barh(row, p, left=left, color=color, edgecolor='white', linewidth=0.6,
-                    label={'cluster': 'Cluster (2 craters or more)', 'single': 'Single crater',
-                    'none': 'No crater'}[name] if row == 0 else None)
+                    label={'cluster': 'Cluster (2 craters or more)', 'single': 'Single crater'}[name]
+                    if row == 0 else None)
                 if p >= 5:
                     ax.text(left + p/2, row, '{:.0f}'.format(p), ha='center', va='center', fontsize=8)
                 left += p
-            bar_labels.append('{:s}\ncraters >= {:g} m'.format(label, md))
+            bar_labels.append('{:s}\ncraters >= {:g} m\n(no crater: {:.0f}%)'.format(label, md,
+                100*c['none']['p']))
             row += 1
-    pod = observed.get('podobnaya_deff_0_2')
-    if pod:
-        ax.axvline(100*pod['cluster_share'], color=COLOR_OBS, linestyle=':', linewidth=1)
-        ax.text(100*pod['cluster_share'] + 1, -0.6, 'observed share of clusters,\nD_eff < 2 m: {:.0f}%'.format(
-            100*pod['cluster_share']), fontsize=8, va='top', color=COLOR_OBS)
+    for key, style in (('podobnaya_deff_0_2', ':'), ('podobnaya_deff_0_3', '-.')):
+        pod = observed.get(key)
+        if pod:
+            ax.axvline(100*pod['cluster_share'], color=COLOR_OBS, linestyle=style, linewidth=1.2,
+                label='Observed clusters, sites of D_eff < {:s} m ({:.0f}%)'.format(key.split('_')[-1],
+                100*pod['cluster_share']))
     ax.set_yticks(range(len(bar_labels)))
     ax.set_yticklabels(bar_labels, fontsize=8)
     ax.invert_yaxis()
     ax.set_xlim(0, 100)
-    ax.set_xlabel('Share of the runs and of the surface (%)')
-    ax.legend(fontsize=8, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=3)
+    ax.set_xlabel('Share of the impacts that make a crater (%)')
+    ax.legend(fontsize=8, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=2)
     _panelLabel(ax, 'c')
 
     # (d) Dispersion
