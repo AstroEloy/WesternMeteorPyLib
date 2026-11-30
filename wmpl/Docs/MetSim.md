@@ -179,7 +179,13 @@ The simulation runs on any planet. The constants give its radius (`r_earth`), it
 9.81 m/s^2 by default) and its atmosphere as a density table (`atm_density_model = 'table'`,
 `atm_table_ht`, `atm_table_log10_rho`, e.g. from the Mars Climate Database). The luminous and ionization
 efficiencies stay those calibrated in air. `wmpl.MetSim.PlanetEntry` simulates a fit of an event on Earth on
-Mars this way.
+Mars this way. `PlanetEntryMonteCarlo` samples the entry conditions on Mars, with the fragmentation events
+triggered by the dynamic pressure or, with `--trigger`, by another quantity (see below); `PlanetEntryTriggers`
+compares the triggers and gives the change from Earth to Mars of the nominal run (table 10);
+`PlanetEntryDarkFlight` continues a main fragment which stops ablating above the ground with OpenDarkflight
+(its Mars branch, run in its own environment), starting with the drag of MetSim at that point; and
+`PlanetEntryCraters` gives the crater of each impact (pi-group scaling of Holsapple 1993 with Martian regolith
+parameters).
 
 A fragmentation entry can be performed when a quantity of the main fragment reaches a value, instead of at a
 height: `trigger_quantity` is `'dyn_pressure'`, `'energy_per_area'` or `'energy_per_mass'` (the aerodynamic
