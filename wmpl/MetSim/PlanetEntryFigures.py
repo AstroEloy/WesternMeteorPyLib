@@ -48,7 +48,7 @@ import matplotlib.transforms
 from wmpl.MetSim.PlanetEntry import PLANETS, setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
     entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
 import wmpl.MetSim.MetSimErosion as MetSimErosion
-from wmpl.MetSim.PlanetEntry import keepLegendsOffData
+from wmpl.MetSim.PlanetEntry import keepLegendsOffData, coverLimits, visibleHeights, pressureHeights
 
 
 # Colors (validated default palette: blue and red slots), neutral inks for observations and guides
@@ -225,7 +225,8 @@ def figEarthReference(study, out_dir):
     ax_mag.plot(mag, ht/1000, color=COLOR_EARTH, linewidth=1.8, label='MetSim fit (reference)')
     ax_mag.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
         color=COLOR_EARTH, zorder=5, label='Observed begin / end')
-    ax_mag.set_xlim(2, -11.5)
+    obs_mag = [] if lc is None else [m for site in lc.sites for m in lc.abs_mag_data[site]]
+    ax_mag.set_xlim(*coverLimits((2, -11.5), [np.min(mag)] + ([min(obs_mag)] if obs_mag else []), margin=0.5))
     ax_mag.set_xlabel('Absolute magnitude')
     ax_mag.set_ylabel('Height (km)')
     ax_mag.legend(loc='upper right')
@@ -234,6 +235,8 @@ def figEarthReference(study, out_dir):
     # (b) Lag and (c) residuals, all trajectory stations
     ht_sim, lag_sim = publishedLag(res, traj, study.const_earth.dt)
     first = True
+    max_resid = 0.0
+    obs_ht = [] if lc is None else [h/1000 for site in lc.sites for h in lc.height_data[site]]
     for obs in traj.observations:
         m = obs.ignore_list == 0
         h = obs.model_ht[m]
@@ -244,6 +247,8 @@ def figEarthReference(study, out_dir):
         ax_lag.scatter(lag/1000, h/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6,
             label='Observed ({:d} stations)'.format(len(traj.observations)) if first else None)
         ax_res.scatter(resid/1000, h[ok]/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6)
+        max_resid = max(max_resid, float(np.max(np.abs(resid), initial=0))/1000)
+        obs_ht += list(h/1000)
         first = False
 
     ax_lag.plot(lag_sim/1000, ht_sim/1000, color=COLOR_EARTH, linewidth=1.8, label='MetSim fit (reference)')
@@ -252,11 +257,11 @@ def figEarthReference(study, out_dir):
     _panelLabel(ax_lag, '(b) Lag')
 
     ax_res.axvline(0, color=COLOR_EARTH, linewidth=1.2)
-    ax_res.set_xlim(-1.6, 1.6)
+    ax_res.set_xlim(*coverLimits((-1.6, 1.6), [-max_resid, max_resid], margin=0.2))
     ax_res.set_xlabel('Lag, observed - model (km)')
     _panelLabel(ax_res, '(c) Lag residuals')
 
-    ax_mag.set_ylim(24, 93)
+    ax_mag.set_ylim(*coverLimits((24, 93), obs_ht, margin=3))
 
     fig.tight_layout()
     return _save(fig, out_dir, 'fig01_earth_reference_fit')
@@ -307,7 +312,7 @@ def figAtmospheres(study, out_dir, compare=()):
     _terrainBand(ax_rho, study, labels=False)
     ax_rho.set_xscale('log')
     ax_rho.set_xlim(1e-12, 1e-1)
-    ax_rho.set_ylim(bottom, 185)
+    ax_rho.set_ylim(*coverLimits((bottom, 185), [study.const_earth.h_init/1000, study.h_init/1000], margin=5))
     ax_rho.set_xlabel('Atmosphere density (kg m$^{-3}$)')
     ax_rho.set_ylabel('Height above the mean surface (km)')
     ax_rho.legend(loc='lower left', fontsize=7.5)
@@ -334,7 +339,7 @@ def figAtmospheres(study, out_dir, compare=()):
         ax.set_xlabel('Density difference to the profile used (%)')
 
     _terrainBand(ax_diff, study, labels=False)
-    ax_diff.set_ylim(bottom, 185)
+    ax_diff.set_ylim(*coverLimits((bottom, 185), [study.const_earth.h_init/1000, study.h_init/1000], margin=5))
     ax_diff.legend(loc='upper right', fontsize=7.5)
     _panelLabel(ax_diff, '(b) {:s}: differences to the profile used'.format(planet))
 
@@ -380,13 +385,17 @@ def figEntrySpeed(study, out_dir):
 
     q_p = planet['a']*(1 - planet['e'])
     big_q_p = planet['a']*(1 + planet['e'])
+    apsides = []
     for r, label in ((q_p, 'perihelion'), (big_q_p, 'aphelion')):
         ax.axvline(r, color=COLOR_MUTED, linewidth=0.8, linestyle=':')
-        ax.text(r, 12.2, ' ' + label, fontsize=8, color=COLOR_OBS, rotation=90, va='bottom')
+        apsides.append((r, label))
 
     ax.set_xlabel('Heliocentric distance of the encounter (AU)')
     ax.set_ylabel('Entry speed at {:.0f} km (km/s)'.format(study.h_init/1000))
-    ax.set_ylim(12, 19)
+    ax.set_ylim(*coverLimits((12, 19), [np.nanmin(v_lo), np.nanmax(v_hi), study.const_earth.v_init/1000],
+        margin=0.5))
+    for r, label in apsides:
+        ax.text(r, ax.get_ylim()[0] + 0.2, ' ' + label, fontsize=8, color=COLOR_OBS, rotation=90, va='bottom')
     ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=2)
 
     fig.tight_layout()
@@ -425,8 +434,12 @@ def figLightCurves(study, runs, out_dir):
         color=COLOR_EARTH, zorder=6, label='Earth, observed begin / end')
 
     _terrainBand(ax, study)
-    ax.set_xlim(4, -13)
-    ax.set_ylim(_bottomKm(study), 108)
+    obs_mag = [] if lc is None else [m for site in lc.sites for m in lc.abs_mag_data[site]]
+    bright = [np.min(_finiteTrack(study.results_earth)[3])] + [np.min(trackToLowest(runs[key])[3])
+        for key in RUN_KEYS] + ([min(obs_mag)] if obs_mag else [])
+    ax.set_xlim(*coverLimits((4, -13), [min(bright)], margin=0.5))
+    ax.set_ylim(*coverLimits((_bottomKm(study), 108), [max(np.max(visibleHeights(res, faint=study.mag_beg),
+        initial=0) for res in [study.results_earth] + [runs[key] for key in RUN_KEYS])], margin=3))
     ax.set_xlabel('Absolute magnitude')
     ax.set_ylabel('Height above the mean surface (km)')
     ax.legend(loc='upper right')
@@ -481,8 +494,11 @@ def figDynamicPressure(study, runs, out_dir):
 
     _terrainBand(ax, study)
     ax.set_xscale('log')
-    ax.set_xlim(1, 2e3)
-    ax.set_ylim(_bottomKm(study), 100)
+    all_runs = [res_e] + [runs[key] for key in RUN_KEYS]
+    ax.set_xlim(*coverLimits((1, 2e3), [np.nanmax(res.main_dyn_press_arr)/1000 for res in all_runs]
+        + [entry.dyn_pressure/1000 for entry in res_e.const.fragmentation_entries if entry.done], margin=0.2,
+        scale='log'))
+    ax.set_ylim(*coverLimits((_bottomKm(study), 100), [max(pressureHeights(res) for res in all_runs)], margin=3))
     ax.set_xlabel('Main fragment dynamic pressure (kPa)')
     ax.set_ylabel('Height above the mean surface (km)')
     ax.legend(loc='upper right')
@@ -610,7 +626,8 @@ def figOutcome(study, sweep, out_dir):
     _panelLabel(ax_n, '(a) Fragmentation')
 
     ax_h.set_ylabel('End of ablation of the main fragment (km)')
-    ax_h.set_ylim(bottom - 0.5, 11)
+    ax_h.set_ylim(*coverLimits((bottom - 0.5, 11), [np.nanmax([np.nan if r['main_ablation_end_km'] is None
+        else r['main_ablation_end_km'] for key in RUN_KEYS for r in sweep[key]] + [bottom])], margin=1))
     ax_h.legend(loc='upper left', fontsize=7.5)
     _panelLabel(ax_h, '(b) Where ablation ends')
 

@@ -48,7 +48,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 import wmpl.MetSim.MetSimErosion as MetSimErosion
-from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed
+from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed, coverLimits, visibleHeights
 
 # Triggers compared
 TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area')
@@ -142,6 +142,9 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     entries_e = res_e.const.fragmentation_entries
     n_entries = len(entries_e)
     bottom = _bottomKm(study)
+    top_event = max([e.fragmentation_height/1000 for e in entries_e if e.done], default=0.0)
+    nominal_runs = [res_e] + [runs[trigger]['nominal'] for trigger in TRIGGERS]
+    top_visible = max(np.max(visibleHeights(res, faint=study.mag_beg), initial=0) for res in nominal_runs)
 
 
     ### 17. Event heights, and the received energy ###
@@ -166,7 +169,7 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     ax.set_yticks(y)
     ax.set_yticklabels(['{:d} {:s}'.format(i, e.frag_type) for i, e in enumerate(entries_e)])
     ax.invert_yaxis()
-    ax.set_xlim(bottom, 70)
+    ax.set_xlim(*coverLimits((bottom, 70), [top_event], margin=3))
     ax.set_xlabel('Height of the fragmentation event (km)')
     ax.set_ylabel('Fragmentation event')
     ax.legend(loc='lower right', fontsize=7.5)
@@ -192,7 +195,7 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     ax.axhline(0, color=COLOR_OBS, linewidth=1.0)
     ax.set_xscale('log')
     ax.set_xlim(0.1, None)
-    ax.set_ylim(bottom, 80)
+    ax.set_ylim(*coverLimits((bottom, 80), [top_event], margin=5))
     ax.set_xlabel('Aerodynamic energy received per unit mass (MJ/kg)')
     ax.set_ylabel('Height (km)')
     ax.legend(loc='upper right', fontsize=8)
@@ -228,10 +231,11 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
         ax.axhspan(study.terrain['band_m'][0]/1000, study.terrain['band_m'][1]/1000, color=COLOR_MUTED,
             alpha=0.15, linewidth=0)
         ax.axhline(0, color=COLOR_OBS, linewidth=1.0)
-        ax.set_ylim(bottom, 100)
+        ax.set_ylim(*coverLimits((bottom, 100), [top_visible], margin=3))
         ax.set_xlabel(xlabel)
         if attr == 'abs_magnitude':
-            ax.set_xlim(2, -13)
+            ax.set_xlim(*coverLimits((2, -13), [min(np.nanmin(res.abs_magnitude) for res in nominal_runs)],
+                margin=0.5))
             ax.set_ylabel('Height (km)')
             ax.legend(loc='upper left', fontsize=7.5)
         if attr == 'main_mass_arr':

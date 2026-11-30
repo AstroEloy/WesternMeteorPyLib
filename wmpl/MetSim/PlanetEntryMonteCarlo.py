@@ -69,6 +69,7 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntry import PLANETS, MU_SUN, AU, setupStudy, planetConstants, buildPlanetConstants, runSim, \
     runSummary, entrySpeed, loadAtmosphereTable, extendAtmosphereDown, heightForDensity, TRIGGERS
+from wmpl.MetSim.PlanetEntry import coverLimits
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 
 
@@ -1126,8 +1127,11 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
 
         ax.axhline(0, color=color_obs, linewidth=1.0)
         ax.set_xscale('log')
-        ax.set_ylim(-5, 110)
         lo = 1e-4*max(np.nanmax(nom[key]), np.nanmax(earth[key]))/bin_km
+        # The heights where the Earth or nominal deposition is above 1% of its largest value
+        tops = [np.max(_centers(dep['dep_bottom_m'], len(dep[key]))[dep[key] > 0.01*np.nanmax(dep[key])], initial=0)
+            for dep in (nom, earth)]
+        ax.set_ylim(*coverLimits((-5, 110), [max(tops)], margin=5))
         ax.set_xlim(lo, None)
         ax.set_xlabel(xlabel)
         if col == 0:
@@ -1183,7 +1187,13 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
         ax.plot(below, (dep['dep_bottom_m'] + (np.arange(len(below)) + 1)*DEPOSITION_BIN)/1000, color=color,
             linestyle=style, linewidth=1.8)
     ax.axhline(0, color=color_obs, linewidth=1.0)
-    ax.set_ylim(-5, 70)
+    # Up to where the Earth or nominal deposition reaches 99% of what it deposits in all
+    top_99 = []
+    for dep in (nom, earth):
+        below = _below(dep['dep_energy_MJ'], dep['entry_energy_MJ'])
+        heights = (dep['dep_bottom_m'] + (np.arange(len(below)) + 1)*DEPOSITION_BIN)/1000
+        top_99.append(heights[np.argmax(below >= 0.99*below[-1])])
+    ax.set_ylim(*coverLimits((-5, 70), [max(top_99)], margin=5))
     ax.set_xlim(0, 1)
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: '{:.0f}%'.format(100*v)))
     ax.set_xlabel('Energy given to the air below the height,\nas a fraction of the entry kinetic energy')

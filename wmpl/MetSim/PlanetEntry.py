@@ -1177,6 +1177,70 @@ def _styleAxes(ax):
         ax.spines[spine].set_color(COLOR_MUTED)
 
 
+def coverLimits(default, values=(), margin=0.0, scale='linear'):
+    """ Limits of an axis that keep a default range and widen a side only where the given values go past it, then
+    with a margin beyond them (in the units of the axis, or in decades on a log axis). The figures of a fireball
+    whose data fit in the default range stay the same, those of another one are not cut. A default with lo > hi (an
+    inverted axis, e.g. magnitudes) stays inverted. To widen one side only, give the values of that side (e.g. the
+    brightest magnitude).
+
+    Arguments:
+        default: [tuple] (lo, hi) default limits.
+
+    Keyword arguments:
+        values: [array_like] Values to cover (non-finite ones, and non-positive ones on a log axis, are ignored).
+        margin: [float] Margin beyond the values.
+        scale: [str] 'linear' or 'log'.
+
+    Return:
+        (lo, hi): [tuple of floats]
+
+    """
+
+    lo, hi = default
+    vals = np.asarray(values, dtype=np.float64).ravel()
+    vals = vals[np.isfinite(vals)]
+    if scale == 'log':
+        vals = vals[vals > 0]
+    if len(vals) == 0:
+        return lo, hi
+
+    v_min, v_max = np.min(vals), np.max(vals)
+    if scale == 'log':
+        below, above = v_min/10**margin, v_max*10**margin
+    else:
+        below, above = v_min - margin, v_max + margin
+
+    low, high = min(lo, hi), max(lo, hi)
+    low = below if v_min < low else low
+    high = above if v_max > high else high
+
+    return (low, high) if lo <= hi else (high, low)
+
+
+def visibleHeights(results, faint=4.0):
+    """ Heights (km) of a run where it is at least as bright as the absolute magnitude faint. """
+
+    _, ht, _, mag = _finiteTrack(results)
+
+    return ht[mag <= faint]/1000
+
+
+def pressureHeights(results, min_kpa=1.0):
+    """ Highest height (km) where the dynamic pressure on the main fragment is at least min_kpa. """
+
+    dyn, ht = results.main_dyn_press_arr, results.main_height_arr
+    ok = np.isfinite(dyn) & np.isfinite(ht) & (dyn >= 1000*min_kpa)
+
+    return float(np.max(ht[ok], initial=0))/1000
+
+
+def brightestMagnitude(*runs):
+    """ Brightest absolute magnitude of the runs. """
+
+    return min(float(np.min(_finiteTrack(res)[3])) for res in runs)
+
+
 # Legend positions inside an axes, in the order they are tried by keepLegendsOffData
 LEGEND_LOCS = ('upper right', 'upper left', 'lower left', 'lower right', 'center right', 'center left',
     'upper center', 'lower center', 'center')
@@ -1394,8 +1458,12 @@ def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_be
     ax.scatter([mag_beg, mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=40,
         color=COLOR_EARTH, zorder=6, label='Earth, observed begin/end')
 
-    ax.set_xlim(4, -13)
-    ax.set_ylim(min(0, results_planet.const.h_kill/1000 - 0.5), 108)
+    runs = [results_earth, results_planet] + [res for _, res in envelope_runs]
+    obs_mag = [] if lc_data is None else [m for site in lc_data.sites for m in lc_data.abs_mag_data[site]]
+    ax.set_xlim(*coverLimits((4, -13), [brightestMagnitude(*runs)] + ([min(obs_mag)] if obs_mag else []),
+        margin=0.5))
+    ax.set_ylim(*coverLimits((min(0, results_planet.const.h_kill/1000 - 0.5), 108),
+        [max(np.max(visibleHeights(res, faint=mag_beg), initial=0) for res in runs)], margin=3))
     ax.set_xlabel('Absolute magnitude')
     ax.set_ylabel('Height (km)')
     _styleAxes(ax)
@@ -1446,8 +1514,11 @@ def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_nam
             unreached_labelled = True
 
     ax.set_xscale('log')
-    ax.set_xlim(1, 2e3)
-    ax.set_ylim(min(0, results_planet.const.h_kill/1000 - 0.5), 100)
+    runs = [results_earth, results_planet] + [res for _, res in envelope_runs]
+    ax.set_xlim(*coverLimits((1, 2e3), [np.nanmax(res.main_dyn_press_arr)/1000 for res in runs], margin=0.2,
+        scale='log'))
+    ax.set_ylim(*coverLimits((min(0, results_planet.const.h_kill/1000 - 0.5), 100),
+        [max(pressureHeights(res) for res in runs)], margin=3))
     ax.set_xlabel('Main fragment dynamic pressure (kPa)')
     ax.set_ylabel('Height (km)')
     _styleAxes(ax)
@@ -1483,7 +1554,8 @@ def plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, fil
     ax_v.set_ylabel('Height (km)')
     ax_m.set_xlabel('Main fragment mass (kg)')
     ax_m.set_xscale('log')
-    ax_v.set_ylim(min(0, results_planet.const.h_kill/1000 - 0.5), 100)
+    ax_v.set_ylim(*coverLimits((min(0, results_planet.const.h_kill/1000 - 0.5), 100),
+        [max(pressureHeights(res) for res, _ in runs)], margin=3))
     for ax in (ax_v, ax_m):
         _styleAxes(ax)
     ax_v.legend(fontsize=8, loc='upper left', frameon=False)
@@ -1519,7 +1591,9 @@ def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, p
     ax.axvline(mag_end, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
 
     ax.set_xlim(mag_lims[-1], mag_lims[0])
-    ax.set_ylim(min(0, results_planet.const.h_kill/1000 - 0.5), 110)
+    ax.set_ylim(*coverLimits((min(0, results_planet.const.h_kill/1000 - 0.5), 110),
+        [max(np.max(visibleHeights(res, faint=mag_beg), initial=0) for res in (results_earth,
+        results_planet))], margin=3))
     ax.set_xlabel('Absolute limiting magnitude')
     ax.set_ylabel('Height (km)')
     _styleAxes(ax)
