@@ -11,7 +11,8 @@ import numpy as np
 
 from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
-    clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, WIND_FREE_ABOVE
+    clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, assembleClusters, \
+    WIND_FREE_ABOVE
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
 
@@ -171,6 +172,73 @@ def test_merging_follows_collins_equation_13():
     assert len(d) == 2
 
 
+def _mergeAllPairs(x, y, diam):
+    """ The crater merging by comparing every pair after each merge (the version before the priority queue). """
+
+    x, y, diam = list(map(float, x)), list(map(float, y)), list(map(float, diam))
+    while len(diam) > 1:
+        best = None
+        for i in range(len(diam)):
+            for j in range(i + 1, len(diam)):
+                r1, r2 = diam[i]/2, diam[j]/2
+                limit = 0.75*max(r1, r2) + 0.25*(r1 + r2)
+                ratio = math.hypot(x[i] - x[j], y[i] - y[j])/limit
+                if (ratio < 1) and ((best is None) or (ratio < best[0])):
+                    best = (ratio, i, j)
+        if best is None:
+            break
+        _, i, j = best
+        vi, vj = diam[i]**3, diam[j]**3
+        x[i] = (x[i]*vi + x[j]*vj)/(vi + vj)
+        y[i] = (y[i]*vi + y[j]*vj)/(vi + vj)
+        diam[i] = (vi + vj)**(1.0/3)
+        del x[j], y[j], diam[j]
+
+    return np.array(x), np.array(y), np.array(diam)
+
+
+def test_queue_merging_is_the_all_pairs_merging():
+    """ The merging with the k-d tree and the priority queue gives, bit for bit, the craters of comparing every pair
+    after each merge: scattered craters, groups of identical grains at one point (MetSim's grain groups), chains,
+    exact ties on a grid and a large crater among small ones. """
+
+    rng = np.random.default_rng(11)
+    n_merges = 0
+    for case in range(400):
+        kind = case%5
+        if kind == 0:
+            n = rng.integers(2, 60)
+            x, y = rng.uniform(0, 10, n), rng.uniform(0, 10, n)
+            d = np.exp(rng.normal(np.log(0.4), 0.8, n))
+        elif kind == 1:
+            x, y, d = [], [], []
+            for _ in range(rng.integers(1, 12)):
+                gx, gy, gd, gn = rng.uniform(-5, 5), rng.uniform(-5, 5), rng.uniform(0.05, 0.6), rng.integers(1, 9)
+                x += [gx]*gn
+                y += [gy]*gn
+                d += [gd]*gn
+        elif kind == 2:
+            n = rng.integers(2, 40)
+            x, y, d = np.cumsum(rng.uniform(0.1, 0.6, n)), rng.normal(0, 0.05, n), rng.uniform(0.2, 0.8, n)
+        elif kind == 3:
+            side = rng.integers(2, 7)
+            gx, gy = np.meshgrid(np.arange(side)*0.5, np.arange(side)*0.5)
+            x, y = gx.ravel(), gy.ravel()
+            d = np.full(len(x), rng.choice([0.4, 0.5, 0.6, 1.0]))
+        else:
+            n = rng.integers(10, 80)
+            x, y = rng.normal(0, 3, n), rng.normal(0, 3, n)
+            d = np.concatenate([[rng.uniform(1, 3)], rng.uniform(0.02, 0.3, n - 1)])
+
+        ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
+        n_merges += len(x) - len(ref[2])
+        for a, b in zip(ref, new):
+            assert a.shape == b.shape and np.array_equal(a, b), case
+
+    # Most configurations merge
+    assert n_merges > 2000
+
+
 def test_cluster_properties_definitions():
     """ Neidhart et al. (2023): craters of at least the limit, effective diameter (sum D^3)^(1/3), d_med the median
     distance of all pairs, f_L the share larger than D_max/2. """
@@ -313,6 +381,57 @@ def test_synthetic_run_craters():
     assert abs(sep2['d_med'][0]/sep['d_med'][0] - 2.0) < 0.05
 
 
+def _darkRun(index, response=0.0):
+    """ The run of test_synthetic_run_craters with a 50 g piece of the F entry ending its ablation 2 km above the
+    ground, and its dark flight (landing 900 + index m along; response: its shift for C_S = 1). """
+
+    levels = np.array([0.0])
+    line = (140e3, math.radians(45.0), 3389500.0)
+    events = [_event(12, 'F', 3, 1.5e5, 3e-3, 0.42, 0.09, 10.0)]
+    a = {'level': np.zeros(4, dtype=np.int16), 'cid': np.array([-1, 12, 12, 12], dtype=np.int16),
+        'main': np.array([True, False, False, False]), 'grain': np.zeros(4, dtype=bool),
+        'n_grains': np.ones(4, dtype=np.int32), 'mass': np.array([0.33, 0.03, 0.03, 0.03]),
+        'velocity': np.full(4, 5000.0), 'zenith': np.full(4, math.radians(47.0)), 'length': np.full(4, 1.75e5)}
+    d = {'cid': np.array([12], dtype=np.int16), 'main': np.array([False]), 'grain': np.array([False]),
+        'n_grains': np.array([1], dtype=np.int32), 'mass': np.array([0.05]), 'velocity': np.array([3000.0]),
+        'zenith': np.array([math.radians(47.0)]), 'height': np.array([2000.0]), 'length': np.array([1.72e5]),
+        'lowest': np.array([np.nan]), 'gamma': np.array([0.8])}
+    p = {'index': index, 'events': events, 'line': line, 'rho': 2100.0, 'shape_factor': 1.21, 'arrive': a, 'dark': d}
+    dark_res = {'vel_ms': np.array([[1800.0]]), 'angle_deg': np.array([[60.0]]), 'along_m': np.array([[900.0 + index]]),
+        'cross_m': np.array([[4.0]]), 'response_along_m': np.array([[response]]),
+        'response_right_m': np.array([[response]])}
+
+    return p, dark_res, levels
+
+
+def test_assembly_in_several_processes():
+    """ The runs assembled in two processes give what one process gives, in the order of the runs. """
+
+    runs = [_darkRun(index) for index in (5, 6, 7)]
+    pieces = [p for p, _, _ in runs]
+    dark = {key: np.concatenate([res[key] for _, res, _ in runs]) for key in runs[0][1]}
+    levels = runs[0][2]
+    combos = [(0.6, 'collins2022'), (1.5, 'collins2022')]
+
+    one = assembleClusters(pieces, dark, levels, 9, combos, map_level=0, n_workers=1)
+    two = assembleClusters(pieces, dark, levels, 9, combos, map_level=0, n_workers=2)
+    for key in one[0]:
+        for q in one[0][key]:
+            assert np.array_equal(one[0][key][q], two[0][key][q], equal_nan=True), (key, q)
+    assert np.array_equal(one[1], two[1])
+    assert all(np.array_equal(a['x'], b['x']) for a, b in zip(one[2], two[2]))
+
+    # The runs differ (their own separation azimuths), so the order is tested
+    d_med = one[0][(1.5, 'collins2022', 0.5)]['d_med'][:, 0]
+    assert len(set(np.round(d_med, 6))) == 3
+
+    # Each run has its own dark flight: its dark piece lands 900 + index m along the ground from its hand-over
+    for p, crater_map in zip(pieces, one[2]):
+        x_dark = crater_map['x'][crater_map['dark']]
+        assert len(x_dark) == 1
+        assert abs(x_dark[0] - groundAlong(p['dark']['length'][0], p['line'], 0.0) - (900.0 + p['index'])) < 1e-6
+
+
 def test_observed_clusters_summary():
     """ The observed catalogues are summarized per range of effective diameter. """
 
@@ -340,9 +459,11 @@ if __name__ == "__main__":
     test_arrival_shift_is_a_line_plane_intersection()
     test_deflected_start_round_trip()
     test_merging_follows_collins_equation_13()
+    test_queue_merging_is_the_all_pairs_merging()
     test_cluster_properties_definitions()
     test_distant_craters_make_another_site()
     test_wind_direction_convention()
     test_wind_model_surface_height_and_free_atmosphere()
     test_synthetic_run_craters()
+    test_assembly_in_several_processes()
     test_observed_clusters_summary()

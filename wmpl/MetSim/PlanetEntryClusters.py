@@ -86,6 +86,7 @@ from __future__ import print_function, division, absolute_import
 import argparse
 import csv
 import glob
+import heapq
 import json
 import math
 import multiprocessing
@@ -94,6 +95,7 @@ import time
 import warnings
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from wmpl.MetSim.PlanetEntry import setupStudy, runSim, loadAtmosphereTable
 from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, sampleInputs, taskConstants, levelOutcomes, \
@@ -540,29 +542,68 @@ def darkPosition(length, level, line, along, right, response_along, response_rig
 def mergeCraters(x, y, diam):
     """ Merge overlapping craters into one of the summed volume, at the volume-weighted centre, while two centres are
     closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et al. 2022, equation 13), the closest pair (relative to
-    that distance) first. """
+    that distance) first, and of pairs equally close the first in the order of the craters. The merged crater takes
+    the place of the first of the two.
+
+    Two craters can only overlap if their centres are closer than 1.25 times the larger radius: these pairs are found
+    with a k-d tree, the overlapping ones are kept in a priority queue, and a merged crater gets its pairs again.
+    This makes the same merges, in the same order and with the same arithmetic, as comparing every pair after each
+    merge, in about N log N operations instead of N^3 (thousands of craters per impact for a fit with grains of
+    grams).
+
+    """
 
     x, y, diam = list(map(float, x)), list(map(float, y)), list(map(float, diam))
+    n = len(diam)
+    if n < 2:
+        return np.array(x), np.array(y), np.array(diam)
 
-    while len(diam) > 1:
-        best = None
-        for i in range(len(diam)):
-            for j in range(i + 1, len(diam)):
-                r1, r2 = diam[i]/2, diam[j]/2
-                limit = 0.75*max(r1, r2) + 0.25*(r1 + r2)
-                ratio = math.hypot(x[i] - x[j], y[i] - y[j])/limit
-                if (ratio < 1) and ((best is None) or (ratio < best[0])):
-                    best = (ratio, i, j)
-        if best is None:
-            break
-        _, i, j = best
+    def _ratio(i, j):
+        r1, r2 = diam[i]/2, diam[j]/2
+        limit = 0.75*max(r1, r2) + 0.25*(r1 + r2)
+        return math.hypot(x[i] - x[j], y[i] - y[j])/limit
+
+    # The pairs which can overlap (with a margin for the rounding of the tree), i < j
+    xa, ya, ra = np.array(x), np.array(y), np.array(diam)/2
+    pairs = cKDTree(np.column_stack([xa, ya])).query_pairs(1.25*np.max(ra)*(1 + 1e-9), output_type='ndarray')
+
+    # Queue of the overlapping pairs: (ratio, i, j, version of i, version of j)
+    queue = []
+    for i, j in pairs.tolist():
+        ratio = _ratio(i, j)
+        if ratio < 1:
+            queue.append((ratio, i, j, 0, 0))
+    heapq.heapify(queue)
+
+    active = np.ones(n, dtype=bool)
+    version = [0]*n
+    while queue:
+
+        _, i, j, ver_i, ver_j = heapq.heappop(queue)
+        if (version[i] != ver_i) or (version[j] != ver_j) or not (active[i] and active[j]):
+            continue
+
         vi, vj = diam[i]**3, diam[j]**3
         x[i] = (x[i]*vi + x[j]*vj)/(vi + vj)
         y[i] = (y[i]*vi + y[j]*vj)/(vi + vj)
         diam[i] = (vi + vj)**(1.0/3)
-        del x[j], y[j], diam[j]
+        active[j] = False
+        version[i] += 1
+        xa[i], ya[i], ra[i] = x[i], y[i], diam[i]/2
 
-    return np.array(x), np.array(y), np.array(diam)
+        # The pairs of the merged crater
+        near = np.nonzero(active & (np.hypot(xa - xa[i], ya - ya[i]) < 1.25*np.maximum(ra, ra[i])*(1 + 1e-9)))[0]
+        for k in near.tolist():
+            if k == i:
+                continue
+            a, b = (k, i) if k < i else (i, k)
+            ratio = _ratio(a, b)
+            if ratio < 1:
+                heapq.heappush(queue, (ratio, a, b, version[a], version[b]))
+
+    keep = np.nonzero(active)[0]
+
+    return np.array(x)[keep], np.array(y)[keep], np.array(diam)[keep]
 
 
 def impactSites(x, y, link=SITE_LINK):
@@ -931,34 +972,53 @@ def _darkRows(dark, index, offset, count):
         'response_right_m')}
 
 
-def assembleClusters(pieces, dark, levels, seed, combos, map_level=None):
-    """ runCraters for every run; arrays (n_runs, n_levels) of the properties of every combination. """
+def _runCratersTask(task):
+    """ runCraters of one run (a task of assembleClusters). """
+
+    p, dark_rows, levels, combos, seed, map_level = task
+
+    return runCraters(p, dark_rows, levels, combos, [int(seed), int(p['index']), 2026], map_level=map_level)
+
+
+def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_workers=1):
+    """ runCraters for every run, in n_workers processes; arrays (n_runs, n_levels) of the properties of every
+    combination. """
 
     n, n_lev = len(pieces), len(levels)
     props = {}
     maps = []
     n_meteorites = np.zeros((n, n_lev), dtype=np.int32)
 
-    offset = 0
-    for j, p in enumerate(pieces):
-        count = len(p['dark']['mass'])
-        res = runCraters(p, _darkRows(dark, j, offset, count), levels, combos, [int(seed), int(p['index']), 2026],
-            map_level=map_level)
-        offset += count
-
-        for key, vals in res.items():
-            if key in ('n_meteorites', 'map'):
-                continue
-            if key not in props:
-                props[key] = {q: np.full((n, n_lev), np.nan) for q in vals}
-            for q, arr in vals.items():
-                props[key][q][j] = arr
-        n_meteorites[j] = res['n_meteorites']
-        if map_level is not None:
-            maps.append(res['map'])
-
-    if offset != len(dark['vel_ms']):
+    offsets = np.concatenate([[0], np.cumsum([len(p['dark']['mass']) for p in pieces])]).astype(np.int64)
+    if offsets[-1] != len(dark['vel_ms']):
         raise ValueError("The dark flight results do not match the pieces")
+    tasks = ((p, _darkRows(dark, j, offsets[j], offsets[j + 1] - offsets[j]), levels, combos, seed, map_level)
+        for j, p in enumerate(pieces))
+
+    pool = multiprocessing.get_context('spawn').Pool(n_workers) if n_workers > 1 else None
+    try:
+        results = pool.imap(_runCratersTask, tasks, chunksize=4) if pool else map(_runCratersTask, tasks)
+        t0 = time.time()
+        for j, res in enumerate(results):
+
+            if (j + 1)%500 == 0 or (j + 1) == n:
+                print("  Craters: {:d}/{:d} runs, {:.0f} s".format(j + 1, n, time.time() - t0), flush=True)
+
+            for key, vals in res.items():
+                if key in ('n_meteorites', 'map'):
+                    continue
+                if key not in props:
+                    props[key] = {q: np.full((n, n_lev), np.nan) for q in vals}
+                for q, arr in vals.items():
+                    props[key][q][j] = arr
+            n_meteorites[j] = res['n_meteorites']
+            if map_level is not None:
+                maps.append(res['map'])
+
+    finally:
+        if pool:
+            pool.terminate()
+            pool.join()
 
     return props, n_meteorites, maps
 
@@ -1294,7 +1354,8 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
 
     k0 = int(np.argmin(np.abs(levels)))
     combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
-    props, n_meteorites, maps = assembleClusters(pieces, dark, levels, int(data['seed']), combos, map_level=k0)
+    props, n_meteorites, maps = assembleClusters(pieces, dark, levels, int(data['seed']), combos, map_level=k0,
+        n_workers=n_workers)
 
     np.savez_compressed(os.path.join(out_dir, 'clusters_{:s}{:s}.npz'.format(label, tag)), index=runs,
         levels_m=levels, level_weights=weights, n_meteorites=n_meteorites,
