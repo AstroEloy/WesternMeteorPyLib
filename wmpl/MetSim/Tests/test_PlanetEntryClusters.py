@@ -253,6 +253,11 @@ def test_coincident_craters_merge_set_by_set_only_when_it_is_the_same():
     ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
     assert all(np.array_equal(a, b) for a, b in zip(ref, new))
 
+    # The members of a set in between other craters: the merged crater keeps the place of the first
+    x, y, d = [1.0, 5.0, 1.0, 9.0, 1.0], [0.0]*5, [0.4, 0.6, 0.4, 0.5, 0.4]
+    ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
+    assert all(np.array_equal(a, b) for a, b in zip(ref, new)) and new[0][0] == 1.0
+
 
 def test_cluster_properties_definitions():
     """ Neidhart et al. (2023): craters of at least the limit, effective diameter (sum D^3)^(1/3), d_med the median

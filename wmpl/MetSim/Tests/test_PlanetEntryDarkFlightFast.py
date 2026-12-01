@@ -38,6 +38,24 @@ ODF = {
 ODF_DENSITY = [1306.4177731067323, 2597.358559845701]
 ODF_STEPS = [442, 262]
 
+# The same cases started at 18013.7 and 9026.3 m, so that the levels fall between the integration points
+ODF_UNALIGNED = {
+    'vel_ms': [[648.5024490575466, 154.8874187124956, 123.48911110572551, 103.17690058436905],
+        [NAN, 1425.4389310395516, 513.0929717849835, 235.7328480646361]],
+    'angle_deg': [[35.90719493709439, 56.298573080806065, 78.42035382256786, 86.3867226530539],
+        [NAN, 12.834281237925685, 18.656913595367094, 37.76014153973798]],
+    'time_s': [[8.318356418850167, 42.291938883779146, 82.07442010934484, 126.63951682256642],
+        [NAN, 7.650981330107089, 30.67242570350854, 64.61229527393101]],
+    'along_m': [[8516.793081837359, 15139.946447301507, 17116.8465998996, 17542.910457179925],
+        [NAN, 13828.263222474454, 32746.149654967656, 42975.07554465841]],
+    'cross_m': [[18.702138315716386, 191.58287315031657, 453.89757348055105, 787.4625931243277],
+        [NAN, -11.614164186445315, -121.08758150528138, -353.9273292168349]],
+    'lat_deg': [[0.07179674651939004, 0.13002903339801272, 0.15051133496065464, 0.15897888960822415],
+        [NAN, -0.11601733502985824, -0.2738192317200161, -0.3567195021167705]],
+    'lon_deg': [[-0.12372855936340862, -0.21877534283333333, -0.245414410478847, -0.2488255357765113],
+        [NAN, 0.20158715696363544, 0.4786132028628074, 0.6300820240714465]],
+    }
+
 
 
 def _cases():
@@ -58,7 +76,8 @@ def _cases():
 
 def test_flights_are_those_of_opendarkflight():
     """ The port gives the flights of OpenDarkflight to the rounding: speeds, angles, times, distances along and
-    across, latitudes and longitudes at every level, the matched densities and the numbers of steps. """
+    across, latitudes and longitudes at every level (on integration points and between them), the matched densities
+    and the numbers of steps. """
 
     out = flyCasesFast(_cases(), mode='k_matched', dh=50.0)
 
@@ -73,6 +92,16 @@ def test_flights_are_those_of_opendarkflight():
 
     # The matched density gives MetSim's drag at the start
     assert np.allclose(out['decel_ratio0'], 1.0, rtol=1e-9, atol=0)
+
+    # Levels between the integration points: interpolated in height as OpenDarkflight's track
+    cases = _cases()
+    cases['ht_areoid_m'] = np.array([18013.7, 9026.3])
+    out = flyCasesFast(cases, mode='k_matched', dh=50.0)
+    for key, expected in ODF_UNALIGNED.items():
+        expected = np.array(expected)
+        ok = np.isfinite(expected)
+        assert np.array_equal(np.isnan(out[key]), ~ok), key
+        assert np.allclose(out[key][ok], expected[ok], rtol=1e-12, atol=0), key
 
 
 def test_flights_in_several_processes():
