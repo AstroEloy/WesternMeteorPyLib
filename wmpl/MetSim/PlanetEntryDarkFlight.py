@@ -12,7 +12,9 @@ Every ground elevation of every run then has one of these fates for the main fra
     - 'dark_crater': ablation ended above, it lands at 0.5-1.5 km/s (still a hypervelocity crater, Popova et al. 2003);
     - 'dark_soft': ablation ended above, it lands slower than 0.5 km/s (no crater: a meteorite on the ground);
     - 'escaped': it leaves the atmosphere;
-    - 'ablated': it is fully ablated.
+    - 'ablated': it is fully ablated;
+    - 'climbing': ablation ended above while the fragment was climbing (a grazing path past its perigee): it is not
+      flown, as OpenDarkflight integrates in height downwards and its flight diverges (speeds of 7-200 km/s).
 The crater of every impact of at least 0.5 km/s is computed with PlanetEntryCraters (main fragment only).
 
 Outputs (in --out, per Monte Carlo label): darkflight_cases.npz (hand-over states), darkflight_<mode>.npz
@@ -54,7 +56,7 @@ from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MARS_REGOLITH, MIN_CR
 
 
 # Fates of the main fragment at a ground elevation (see the module description)
-FATES = ('ablating', 'dark_fast', 'dark_crater', 'dark_soft', 'escaped', 'ablated')
+FATES = ('ablating', 'dark_fast', 'dark_crater', 'dark_soft', 'escaped', 'ablated', 'climbing')
 
 # Landing speeds separating the dark-flight fates (m/s): stony impactors are destroyed above 1.5 km/s
 #   (Chappelow & Sharpton 2006), and no hypervelocity crater forms below 0.5 km/s (Popova et al. 2003)
@@ -192,6 +194,12 @@ def groundFates(data, cases, dark, rho_impactor):
     for i in np.nonzero(np.any(state == OUTCOMES.index('dark'), axis=1))[0]:
         j = row[int(i)]
         k = state[i] == OUTCOMES.index('dark')
+
+        # Climbing at the hand-over: not flown (the flight in height diverges)
+        if cases['path_angle_deg'][j] <= 0:
+            fate[i, k] = FATES.index('climbing')
+            continue
+
         speed[i, k] = dark['vel_ms'][j][k]
         angle[i, k] = dark['angle_deg'][j][k]
         mass[i, k] = cases['mass_kg'][j]
@@ -263,6 +271,7 @@ def writeSummary(summaries, out_dir):
         'dark_crater': '  ... landing at 0.5-1.5 km/s, hypervelocity crater (%)',
         'dark_soft': '  ... landing slower than 0.5 km/s, no crater: a meteorite (%)',
         'escaped': 'Main mass leaves the atmosphere (%)',
+        'climbing': 'Ablation ends while climbing, not flown (%)',
         'crater': 'Impact of at least 0.5 km/s, a crater (%)'}
     for key, label in names.items():
         rows.append((label, ['{:.1f} +- {:.1f}'.format(100*summaries[lab]['fates'][key]['p'],
@@ -300,11 +309,12 @@ TABLE11_REGOLITH = ('williams2014', 'kite2014')
 
 # Colors of the fates in figure 20
 FATE_COLORS ={'ablating': '#e34948', 'dark_fast': '#f0875a', 'dark_crater': '#f5c08a', 'dark_soft': '#2a78d6',
-    'escaped': '#8a8984', 'ablated': '#d9d8d3'}
+    'escaped': '#8a8984', 'ablated': '#d9d8d3', 'climbing': '#5c5b57'}
 
 FATE_LABELS = {'ablating': 'Arrives still ablating', 'dark_fast': 'Dark flight, lands at 1.5 km/s or faster',
     'dark_crater': 'Dark flight, lands at 0.5-1.5 km/s', 'dark_soft': 'Dark flight, lands below 0.5 km/s (meteorite)',
-    'escaped': 'Leaves the atmosphere', 'ablated': 'Fully ablated'}
+    'escaped': 'Leaves the atmosphere', 'ablated': 'Fully ablated',
+    'climbing': 'Ablation ends while climbing (not flown)'}
 
 
 def makeDarkFlightFigure(results, out_dir):
@@ -343,13 +353,13 @@ def makeDarkFlightFigure(results, out_dir):
     names = list(results.keys())
     for row, label in enumerate(names):
         left = 0.0
-        for fate in ('ablating', 'dark_fast', 'dark_crater', 'dark_soft', 'escaped'):
+        for fate in ('ablating', 'dark_fast', 'dark_crater', 'dark_soft', 'escaped', 'climbing'):
             p = 100*results[label][0]['fates'][fate]['p']
             ax.barh(row, p, left=left, color=FATE_COLORS[fate], edgecolor='white', linewidth=0.6,
                 label=FATE_LABELS[fate] if row == 0 else None)
             if p >= 4:
                 ax.text(left + p/2, row, '{:.0f}'.format(p), ha='center', va='center', fontsize=8,
-                    color='white' if fate in ('ablating', 'dark_soft', 'escaped') else COLOR_OBS)
+                    color='white' if fate in ('ablating', 'dark_soft', 'escaped', 'climbing') else COLOR_OBS)
             left += p
     ax.set_yticks(range(len(names)))
     # Two lines per label: tight_layout gives every gap between the panels the width this one needs

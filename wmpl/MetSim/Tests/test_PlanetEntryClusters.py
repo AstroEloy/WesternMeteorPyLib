@@ -240,6 +240,20 @@ def test_queue_merging_is_the_all_pairs_merging():
     assert n_merges > 2000
 
 
+def test_coincident_craters_merge_set_by_set_only_when_it_is_the_same():
+    """ Craters at exactly one place are merged set by set first; a crater at another place closer than the shifts
+    of that merging could interleave with it, so then all are merged together (the same craters either way). """
+
+    module = sys.modules['wmpl.MetSim.PlanetEntryClusters']
+    x, y, d = [3.3, 3.3, 3.3, 5.0], [0.0]*4, [0.5]*4
+    assert module._mergeCoincident(np.array(x), np.array(y), np.array(d)) is not None
+
+    x[3] = np.nextafter(3.3, 0.0)
+    assert module._mergeCoincident(np.array(x), np.array(y), np.array(d)) is None
+    ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
+    assert all(np.array_equal(a, b) for a, b in zip(ref, new))
+
+
 def test_cluster_properties_definitions():
     """ Neidhart et al. (2023): craters of at least the limit, effective diameter (sum D^3)^(1/3), d_med the median
     distance of all pairs, f_L the share larger than D_max/2. """
@@ -584,8 +598,9 @@ def test_grains_of_a_group_make_their_own_craters():
 
 
 def test_dark_grains_land_at_their_own_places():
-    """ The grains of a dark group land around the landing of the group, shifted by their own offsets at the hand-over
-    (up-and-forward over cos(zenith) along the path, right across), in proportion to sqrt(C_S). """
+    """ The grains of a dark group land around the landing of the group, shifted by the combination, by their
+    azimuths, of the shifts that an own separation to the right and up-and-forward give (the flights of the basis),
+    in proportion to sqrt(C_S); a piece climbing at the hand-over makes neither a crater nor a meteorite. """
 
     module = sys.modules['wmpl.MetSim.PlanetEntryClusters']
     p, _, levels = _grainRun(n_grains=1)
@@ -599,33 +614,47 @@ def test_dark_grains_land_at_their_own_places():
         'birth_parent_cid': np.array([-1], dtype=np.int16), 'birth_parent_serial': np.array([-1], dtype=np.int16),
         'birth_parent_mass': np.array([0.6]), 'birth_parent_rho': np.array([2100.0])}
     dark_res = {'vel_ms': np.array([[1800.0]]), 'angle_deg': np.array([[60.0]]), 'along_m': np.array([[900.0]]),
-        'cross_m': np.array([[4.0]]), 'response_along_m': np.array([[3.0]]), 'response_right_m': np.array([[-2.0]])}
+        'cross_m': np.array([[4.0]]), 'response_along_m': np.array([[3.0]]), 'response_right_m': np.array([[-2.0]]),
+        'own_right_along_m': np.array([[0.5]]), 'own_right_right_m': np.array([[40.0]]),
+        'own_up_along_m': np.array([[55.0]]), 'own_up_right_m': np.array([[1.5]]),
+        'climbing': np.array([False])}
 
     _, own_d = grainSeparations(p, [1, 0, 2026])
-    offset = own_d[0][0]
-    assert offset.shape == (6, 2)
-    assert np.allclose(own_d[0][1]*(1.72e5 - 1.4e5), offset, rtol=1e-12, atol=0)
+    tilt = own_d[0][1]
+    assert tilt.shape == (6, 2)
+    cos_az, sin_az = tilt[:, 0]/np.hypot(tilt[0, 0], tilt[0, 1]), tilt[:, 1]/np.hypot(tilt[0, 0], tilt[0, 1])
 
-    captured = []
-    merge = module.mergeCraters
+    def _craters(res, combos):
+        captured = []
+        merge = module.mergeCraters
 
-    def _capture(x, y, diam):
-        captured.append((np.array(x), np.array(y)))
-        return merge(x, y, diam)
+        def _capture(x, y, diam):
+            captured.append((np.array(x), np.array(y)))
+            return merge(x, y, diam)
 
-    module.mergeCraters = _capture
-    try:
-        runCraters(p, dark_res, levels[:1], [(0.0, 'collins2022'), (1.5, 'collins2022')], [1, 0, 2026])
-    finally:
-        module.mergeCraters = merge
+        module.mergeCraters = _capture
+        try:
+            out = runCraters(p, res, levels[:1], combos, [1, 0, 2026])
+        finally:
+            module.mergeCraters = merge
+        return captured, out
+
+    captured, _ = _craters(dark_res, [(0.0, 'collins2022'), (1.5, 'collins2022')])
 
     # The main crater, the grain arrival, and the six dark grains
     for (x, y), c_s in zip(captured, (0.0, 1.5)):
         x_d, y_d = x[-6:], y[-6:]
         scale = math.sqrt(c_s)
         x_group = groundAlong(1.72e5, p['line'], 0.0) + 900.0 + scale*3.0
-        assert np.allclose(x_d, x_group + scale*offset[:, 1]/math.cos(math.radians(50.0)), rtol=0, atol=1e-6)
-        assert np.allclose(y_d, 4.0 - scale*2.0 + scale*offset[:, 0], rtol=0, atol=1e-6)
+        assert np.allclose(x_d, x_group + scale*(cos_az*0.5 + sin_az*55.0), rtol=0, atol=1e-6)
+        assert np.allclose(y_d, 4.0 - scale*2.0 + scale*(cos_az*40.0 + sin_az*1.5), rtol=0, atol=1e-6)
+
+    # Climbing at the hand-over: no dark crater, and not a meteorite either (a slow landing would be one)
+    climbing = dict(dark_res, climbing=np.array([True]), vel_ms=np.array([[300.0]]))
+    captured, out = _craters(climbing, [(1.5, 'collins2022')])
+    assert len(captured[0][0]) == 2 and out['n_meteorites'][0] == 0
+    slow = dict(dark_res, vel_ms=np.array([[300.0]]))
+    assert _craters(slow, [(1.5, 'collins2022')])[1]['n_meteorites'][0] == 6
 
 
 def test_saved_dark_flights_are_used_only_for_their_cases():
@@ -699,6 +728,7 @@ if __name__ == "__main__":
     test_deflected_start_round_trip()
     test_merging_follows_collins_equation_13()
     test_queue_merging_is_the_all_pairs_merging()
+    test_coincident_craters_merge_set_by_set_only_when_it_is_the_same()
     test_cluster_properties_definitions()
     test_distant_craters_make_another_site()
     test_wind_direction_convention()

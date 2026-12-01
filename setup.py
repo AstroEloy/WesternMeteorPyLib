@@ -123,8 +123,17 @@ if os.path.isfile(gmn_shower_table_npy):
 from wmpl.Utils.ShowerAssociation import loadGMNShowerTable
 
 
-# Get all data files in 'share'
-share_files = [os.path.join('wmpl', 'share', file_name) for file_name in os.listdir(os.path.join(dir_path, 'wmpl', 'share'))]
+# Get all data files in 'share' (the files only: the subfolders go to their own folders, see share_subfolders)
+share_files = [os.path.join('wmpl', 'share', file_name) for file_name in os.listdir(os.path.join(dir_path, 'wmpl', 'share'))
+    if os.path.isfile(os.path.join(dir_path, 'wmpl', 'share', file_name))]
+
+# The data files in the subfolders of 'share' (e.g. the Mars inputs of the planet-entry studies), each to its folder
+share_subfolders = []
+for root, _, files in sorted(os.walk(os.path.join(dir_path, 'wmpl', 'share'))):
+    rel = os.path.relpath(root, dir_path)
+    files = sorted(f for f in files if not f.startswith('.'))
+    if (rel != os.path.join('wmpl', 'share')) and files:
+        share_subfolders.append((rel, [os.path.join(rel, f) for f in files]))
 
 # Add MetSim input file
 share_files += [os.path.join("wmpl", "MetSim", "Metsim0001_input.txt")]
@@ -141,6 +150,8 @@ share_files += [iau_shower_table_npy, gmn_shower_table_npy]
 # Cython modules which will be compiled on setup
 cython_modules = [
     Extension('wmpl.MetSim.MetSimErosionCyTools', sources=['wmpl/MetSim/MetSimErosionCyTools.pyx'], \
+        include_dirs=[numpy.get_include()]),
+    Extension('wmpl.MetSim.PlanetEntryDarkFlightCy', sources=['wmpl/MetSim/PlanetEntryDarkFlightCy.pyx'], \
         include_dirs=[numpy.get_include()])
     ]
 
@@ -175,7 +186,7 @@ setup(
     keywords = "meteors",
     packages=find_packages(),
     ext_modules = cythonize(cython_modules),
-    data_files=[(os.path.join('wmpl', 'share'), share_files)],
+    data_files=[(os.path.join('wmpl', 'share'), share_files)] + share_subfolders,
     include_package_data=True,
     long_description=read('README.md'),
     classifiers=[

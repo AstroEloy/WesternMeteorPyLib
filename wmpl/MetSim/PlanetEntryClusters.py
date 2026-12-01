@@ -32,12 +32,17 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       with it, and for any C_S the landing point is the undeflected one plus sqrt(C_S) times the shift of the
       second flight. (A first-order formula for straight paths was off by up to ~100 m for long dark flights,
       against < 1 m for most fast landings.) The height step is 50 m (against 10 m, landing speeds change by
-      < 0.1 m/s and distances by ~1 m). A grain group is flown with the deflection it inherited; the own
-      separation of each grain shifts its landing by its offset at the hand-over, as for a crossing just below it,
-      leaving out the turn of its velocity. Against a flight of OpenDarkflight with the own separation (1500 dark
-      grains of a fit with grains of grams, at the levels where they make craters, a median 1.8 km below the
-      hand-over), this shift is off by 8 m (median; 30 m at the 95th percentile) for shifts of 82 m (median), i.e.
-      9% (20%) of the shift.
+      < 0.1 m/s and distances by ~1 m). The grains are flown with the integration of OpenDarkflight ported to C
+      (PlanetEntryDarkFlightFast: the same results to the rounding, ~200 times faster), each group four times: as
+      MetSim leaves it, with the deflection it inherited, and with that plus an own separation of the size of its
+      grains to the right, or up-and-forward; the shift of the landing of each grain is the combination of the
+      last two by its azimuth (linear, as for C_S). (Leaving out the turn of the velocity, i.e. shifting the
+      landing by the offset at the hand-over, was off by 9% of the shift in the median, 20% at the 95th
+      percentile, for dark grains of a fit with grains of grams, which make craters a median 1.8 km below the
+      hand-over.) A piece whose ablation ends while it climbs (a grazing path past its perigee), in any of its
+      passes, is not flown and makes neither a crater nor a meteorite: OpenDarkflight integrates in height
+      downwards and its flight diverges (speeds of 7-200 km/s in the Winchcombe runs); they are counted in the
+      summary.
     - Craters: PlanetEntryCraters at every impact of at least 0.5 km/s, with the weak soil of Collins et al. (2022)
       (nominal; also the regolith of Williams et al. 2014 and Kite et al. 2014). Craters that overlap are merged
       into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et
@@ -115,6 +120,7 @@ from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, sampleInputs, task
 from wmpl.MetSim.PlanetEntryDarkFlight import rebuildAtmosphere, nominalTemperature, runOpenDarkflight, DARK_TOP, \
     REGOLITH_NAMES
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MIN_CRATER_SPEED
+from wmpl.MetSim.PlanetEntryDarkFlightFast import flyCasesFast, FLIGHTS_SOURCE
 
 
 # Separation coefficients C_S (Collins et al. 2022, equation 9) and the nominal one
@@ -516,12 +522,15 @@ def pieceDeflections(p, rng_seed):
     return off_a, kick_d
 
 
-def grainSeparations(p, rng_seed):
+def grainSeparations(p, rng_seed, arrivals=True):
     """ The separation of every grain from the fragment that released it, for C_S = 1: Collins et al. (2022),
     equation 9, for the pair at the release, v_S/v = sqrt(1.5 (r_parent/r_grain) rho_air/rho_grain), of which the
     grain takes the share m_parent/(m_parent + m_grain) (the recoil of the parent is neglected: the grains are much
     lighter, and those of a group recoil in all directions). Each of the n grains of a group has its own azimuth,
     drawn from the run's seed and the group's ID, so the same at every level the group crosses.
+
+    Keyword arguments:
+        arrivals: [bool] Also the arrival records (None otherwise).
 
     Return:
         (own_a, own_d): [list] for every arrival record, None (not a grain) or the offsets (n, 2) of its grains at
@@ -551,8 +560,10 @@ def grainSeparations(p, rng_seed):
         return vectors[fid]
 
     a, d = p['arrive'], p['dark']
-    own_a = [_vectors(a, r)*max(a['length'][r] - a['birth_length'][r], 0.0) if _hasBirths(a, r) else None
-        for r in range(len(a['mass']))]
+    own_a = None
+    if arrivals:
+        own_a = [_vectors(a, r)*max(a['length'][r] - a['birth_length'][r], 0.0) if _hasBirths(a, r) else None
+            for r in range(len(a['mass']))]
     own_d = []
     for r in range(len(d['mass'])):
         if _hasBirths(d, r):
@@ -663,24 +674,13 @@ def darkPosition(length, level, line, along, right, response_along, response_rig
 
 ### CRATERS AND CLUSTERS ###
 
-def mergeCraters(x, y, diam):
-    """ Merge overlapping craters into one of the summed volume, at the volume-weighted centre, while two centres are
-    closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et al. 2022, equation 13), the closest pair (relative to
-    that distance) first, and of pairs equally close the first in the order of the craters. The merged crater takes
-    the place of the first of the two.
-
-    Two craters can only overlap if their centres are closer than 1.25 times the larger radius: these pairs are found
-    with a k-d tree, the overlapping ones are kept in a priority queue, and a merged crater gets its pairs again.
-    This makes the same merges, in the same order and with the same arithmetic, as comparing every pair after each
-    merge, in about N log N operations instead of N^3 (thousands of craters per impact for a fit with grains of
-    grams).
-
-    """
+def _mergeQueue(x, y, diam):
+    """ The merging of mergeCraters with the queue: the merged craters, and the index of each in the input. """
 
     x, y, diam = list(map(float, x)), list(map(float, y)), list(map(float, diam))
     n = len(diam)
     if n < 2:
-        return np.array(x), np.array(y), np.array(diam)
+        return np.array(x), np.array(y), np.array(diam), np.arange(n)
 
     def _ratio(i, j):
         r1, r2 = diam[i]/2, diam[j]/2
@@ -727,7 +727,84 @@ def mergeCraters(x, y, diam):
 
     keep = np.nonzero(active)[0]
 
-    return np.array(x)[keep], np.array(y)[keep], np.array(diam)[keep]
+    return np.array(x)[keep], np.array(y)[keep], np.array(diam)[keep], keep
+
+
+def _mergeCoincident(x, y, diam):
+    """ Merge the craters at exactly the same place (the grains of a group, or of identical fragments, without
+    separation) set by set, with the queue, if that gives what merging them all together gives: the craters of a set
+    have ratios of 0, and once merged of the order of the rounding, so they merge before any pair of craters at
+    different places as long as the smallest ratio of such a pair stays above the largest ratio within a set. Return
+    None otherwise, or if no two craters are at the same place. """
+
+    n = len(diam)
+    order = np.lexsort((y, x))
+    xs, ys = x[order], y[order]
+    first = np.r_[True, (xs[1:] != xs[:-1]) | (ys[1:] != ys[:-1])]
+    if np.all(first):
+        return None
+    set_of = np.empty(n, dtype=np.int64)
+    set_of[order] = np.cumsum(first) - 1
+
+    # The members of each set, in the input order
+    members = {}
+    for i, s in enumerate(set_of.tolist()):
+        members.setdefault(s, []).append(i)
+
+    out_x, out_y, out_d, out_pos = [], [], [], []
+    max_shift, min_radius = 0.0, np.inf
+    for s, idx in members.items():
+        if len(idx) == 1:
+            i = idx[0]
+            out_x.append(x[i])
+            out_y.append(y[i])
+            out_d.append(diam[i])
+            out_pos.append(i)
+            continue
+        mx, my, md, keep = _mergeQueue(x[idx], y[idx], diam[idx])
+        max_shift = max(max_shift, float(np.max(np.abs(mx - x[idx[0]]) + np.abs(my - y[idx[0]]))))
+        min_radius = min(min_radius, float(np.min(diam[idx]))/2)
+        out_x.extend(mx.tolist())
+        out_y.extend(my.tolist())
+        out_d.extend(md.tolist())
+        out_pos.extend([idx[k] for k in keep.tolist()])
+
+    # The smallest ratio of two craters at different places, against the largest within a set (a shift over the
+    #   smallest radius of the sets bounds it, as the limit of a pair is at least the larger radius)
+    points = np.unique(np.column_stack([x, y]), axis=0)
+    if len(points) > 1:
+        dist, _ = cKDTree(points).query(points, k=2)
+        r_max = float(np.max(out_d))/2
+        if not (float(np.min(dist[:, 1]))/(1.25*r_max) > 2*max_shift/min_radius):
+            return None
+
+    o = np.argsort(out_pos, kind='stable')
+
+    return np.array(out_x)[o], np.array(out_y)[o], np.array(out_d)[o]
+
+
+def mergeCraters(x, y, diam):
+    """ Merge overlapping craters into one of the summed volume, at the volume-weighted centre, while two centres are
+    closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et al. 2022, equation 13), the closest pair (relative to
+    that distance) first, and of pairs equally close the first in the order of the craters. The merged crater takes
+    the place of the first of the two.
+
+    Two craters can only overlap if their centres are closer than 1.25 times the larger radius: these pairs are found
+    with a k-d tree, the overlapping ones are kept in a priority queue, and a merged crater gets its pairs again.
+    This makes the same merges, in the same order and with the same arithmetic, as comparing every pair after each
+    merge, in about N log N operations instead of N^3 (thousands of craters per impact for a fit with grains of
+    grams). Craters at exactly the same place (without separation, the grains of a group) are merged set by set
+    first when that gives the same craters (see _mergeCoincident), which saves the queue of all their pairs.
+
+    """
+
+    x, y, diam = np.array(x, dtype=np.float64), np.array(y, dtype=np.float64), np.array(diam, dtype=np.float64)
+    if len(diam) > 1:
+        pre = _mergeCoincident(x, y, diam)
+        if pre is not None:
+            x, y, diam = pre
+
+    return _mergeQueue(x, y, diam)[:3]
 
 
 def impactSites(x, y, link=SITE_LINK):
@@ -991,6 +1068,112 @@ def casesDigest(cases, **settings):
     return sha.hexdigest()
 
 
+# Arrays of the dark flight cases with one value per case (the others are per run or per level)
+CASE_KEYS = ('index', 'ht_areoid_m', 'vel_ms', 'path_angle_deg', 'mass_kg', 'k_metsim', 'density_kgm3', 'azimuth_deg',
+    'case_run', 'piece_run', 'piece_row', 'kick_offset_m', 'kick_tilt_rad', 'lat_deg', 'lon_deg')
+
+# Results of a dark flight at every level
+FLIGHT_KEYS = ('vel_ms', 'angle_deg', 'time_s', 'distance_m', 'along_m', 'cross_m', 'lat_deg', 'lon_deg')
+
+
+def subsetCases(cases, mask):
+    """ The dark flight cases of a mask, with the arrays of the runs and of the levels. """
+
+    return {key: (np.asarray(val)[mask] if key in CASE_KEYS else val) for key, val in cases.items()}
+
+
+def grainBasisKicks(pieces, cases, seed):
+    """ The size of the own separation of the grains of every dark grain case for C_S = 1 (rad; 0 for the other
+    cases) and the length flown since the release (m), for the flights of the basis of the own separation: the
+    inherited deflection plus an own separation of that size to the right, or up-and-forward. """
+
+    n = len(cases['index'])
+    size = np.zeros(n)
+    flown = np.zeros(n)
+    own = {}
+    for c in range(n):
+        j, r = int(cases['piece_run'][c]), int(cases['piece_row'][c])
+        p = pieces[j]
+        if not p['dark']['grain'][r]:
+            continue
+        if j not in own:
+            own[j] = grainSeparations(p, runSeed(seed, p['index']), arrivals=False)[1]
+        if (own[j][r] is None) or (len(own[j][r][1]) == 0):
+            continue
+        size[c] = math.hypot(own[j][r][1][0, 0], own[j][r][1][0, 1])
+        flown[c] = max(p['dark']['length'][r] - p['dark']['birth_length'][r], 0.0)
+
+    return size, flown
+
+
+def withKick(cases, offset, tilt):
+    """ The cases with another deflection at the hand-over (added to theirs). """
+
+    out = dict(cases)
+    out['kick_offset_m'] = np.asarray(cases['kick_offset_m']) + offset
+    out['kick_tilt_rad'] = np.asarray(cases['kick_tilt_rad']) + tilt
+
+    return out
+
+
+def passFlights(pass_cases, grain, out_dir, tag, odf_python, odf_path=None, nproc=3, rerun=False, grains_only=False):
+    """ The dark flights of a pass: OpenDarkflight for the pieces that are not grains (saved as tag, and used again if
+    they were made from the same cases), the port of its integration (PlanetEntryDarkFlightFast) for the grains.
+
+    Arguments:
+        pass_cases: [dict] The cases of the pass (deflected starts already in them).
+        grain: [ndarray] Which cases are grains.
+        out_dir, tag: [str] Where to save, and the tag of the files (e.g. '_deflected_dyn_pressure').
+
+    Keyword arguments:
+        grains_only: [bool] Fly only the grains (the passes of the basis of their own separation).
+
+    Return:
+        [dict] FLIGHT_KEYS (n_cases, n_levels, NaN for the cases not flown), 'index', 'opendf_path'.
+
+    """
+
+    n, n_lev = len(pass_cases['index']), len(pass_cases['levels_areoid_m'])
+    out = {key: np.full((n, n_lev), np.nan) for key in FLIGHT_KEYS}
+    out['index'] = np.asarray(pass_cases['index'])
+    out['opendf_path'] = np.array(FLIGHTS_SOURCE)
+
+    others = ~grain
+    if np.any(others) and not grains_only:
+        sub = subsetCases(pass_cases, others)
+        cases_path = os.path.join(out_dir, 'clusters_cases{:s}.npz'.format(tag))
+        np.savez_compressed(cases_path, **sub)
+        dark_path = os.path.join(out_dir, 'clusters_darkflight{:s}.npz'.format(tag))
+        digest = casesDigest({key: val for key, val in sub.items() if key not in ('kick_offset_m', 'kick_tilt_rad')},
+            mode='k_matched', dh=DARK_DH)
+        fly, note = darkFlightsToRun(dark_path, digest, rerun=rerun)
+        if note:
+            print("  {:s}: {:s}".format(os.path.basename(dark_path), note), flush=True)
+        if fly:
+            runOpenDarkflight(cases_path, dark_path, odf_python, odf_path=odf_path, mode='k_matched', dh=DARK_DH,
+                nproc=nproc)
+        with open(dark_path + '.sha256', 'w') as f:
+            f.write(digest + '\n')
+        with np.load(dark_path, allow_pickle=False) as npz:
+            res = {key: npz[key] for key in npz.files}
+        if not np.array_equal(res['index'], sub['index']):
+            raise ValueError("The dark flight results are not those of the cases")
+        for key in FLIGHT_KEYS:
+            out[key][others] = res[key]
+        out['opendf_path'] = res['opendf_path']
+
+    if np.any(grain):
+        t0 = time.time()
+        res = flyCasesFast(subsetCases(pass_cases, grain), mode='k_matched', dh=DARK_DH, nproc=nproc)
+        for key in FLIGHT_KEYS:
+            out[key][grain] = res[key]
+        np.savez_compressed(os.path.join(out_dir, 'clusters_darkflight_grains{:s}.npz'.format(tag)), **res)
+        print("  Dark flight of {:d} grains ({:s}): {:.0f} s".format(int(np.sum(grain)), tag.lstrip('_'),
+            time.time() - t0), flush=True)
+
+    return out
+
+
 def darkFlightsToRun(dark_path, digest, rerun=False):
     """ Whether the dark flights of the cases of the given digest (casesDigest) have to be flown, or those saved in
     dark_path can be used: they are flown if there are none, if asked (rerun), or if the saved ones were made from
@@ -1079,6 +1262,9 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
     off_a, _ = pieceDeflections(p, rng_seed)
     own_a, own_d = grainSeparations(p, rng_seed)
     line = p['line']
+
+    # Dark pieces climbing at the hand-over are not flown (see clusterStudy): no crater, no meteorite
+    climbing = dark_res['climbing'] if 'climbing' in dark_res else np.zeros(len(p['dark']['mass']), dtype=bool)
     n_lev = len(levels)
 
     a, d = p['arrive'], p['dark']
@@ -1105,7 +1291,7 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
 
         rows_a = np.nonzero(a['level'] == k)[0]
         rows_d = [r for r in range(len(d['mass'])) if (d['height'][r] > level)
-            and not (np.isfinite(d['lowest'][r]) and (d['lowest'][r] <= level))]
+            and not (np.isfinite(d['lowest'][r]) and (d['lowest'][r] <= level)) and not climbing[r]]
 
         n_meteorites[k] = int(sum(d['n_grains'][r] for r in rows_d if not (dark_res['vel_ms'][r][k]
             >= MIN_CRATER_SPEED)))
@@ -1142,14 +1328,20 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
                         xs.append(float(x)); ys.append(float(y)); ds.append(dia); dk.append(True)
                     continue
 
-                # Dark grains: the shift of the landing that their own separation gives is that of their offset at
-                #   the hand-over, as for a crossing just below it (see darkResponses), without the turn of the
-                #   velocity (see the module description)
-                offset = own_d[r][0]
-                xs.extend((float(x) + scale*offset[:, 1]/math.cos(d['zenith'][r])).tolist())
-                ys.extend((float(y) + scale*offset[:, 0]).tolist())
-                ds.extend([dia]*len(offset))
-                dk.extend([True]*len(offset))
+                # Dark grains: the shift of the landing that their own separation gives, from the flights of its
+                #   basis (to the right and up-and-forward), combined by the azimuth of each grain
+                tilt = own_d[r][1]
+                size = math.hypot(tilt[0, 0], tilt[0, 1])
+                if size > 0:
+                    cos_az, sin_az = tilt[:, 0]/size, tilt[:, 1]/size
+                    shift_along = cos_az*dark_res['own_right_along_m'][r][k] + sin_az*dark_res['own_up_along_m'][r][k]
+                    shift_right = cos_az*dark_res['own_right_right_m'][r][k] + sin_az*dark_res['own_up_right_m'][r][k]
+                else:
+                    shift_along = shift_right = np.zeros(len(tilt))
+                xs.extend((float(x) + scale*shift_along).tolist())
+                ys.extend((float(y) + scale*shift_right).tolist())
+                ds.extend([dia]*len(tilt))
+                dk.extend([True]*len(tilt))
 
             if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
                 raise ValueError("Craters without a position in run {:d} at level {:.0f} m".format(int(p['index']),
@@ -1175,8 +1367,9 @@ def _darkRows(dark, index, offset, count):
     """ OpenDarkflight results of the dark pieces of one run (rows offset to offset + count). """
 
     rows = slice(offset, offset + count)
-    return {key: dark[key][rows] for key in ('vel_ms', 'angle_deg', 'along_m', 'cross_m', 'response_along_m',
-        'response_right_m')}
+    keys = ('vel_ms', 'angle_deg', 'along_m', 'cross_m', 'response_along_m', 'response_right_m', 'own_right_along_m',
+        'own_right_right_m', 'own_up_along_m', 'own_up_right_m', 'climbing')
+    return {key: dark[key][rows] for key in keys if key in dark}
 
 
 def _runCratersTask(task):
@@ -1541,31 +1734,37 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
         wind_model = windModelFromDirectory(wind_dir, json.load(f))
 
     cases = darkCases(study, pieces, inputs, log_rho, atm_model.ht, wind_model, levels, int(data['seed']))
+    grain = np.array([bool(pieces[int(j)]['dark']['grain'][int(r)]) for j, r in zip(cases['piece_run'],
+        cases['piece_row'])], dtype=bool)
 
-    # Two passes of the dark flights: the pieces as MetSim leaves them, and deflected for C_S = 1. The flights saved
-    #   by an earlier run are used again if they were made from the same cases (their digest)
-    dark = {}
-    for name, pass_cases in (('', cases), ('_deflected', deflectedCases(cases))):
-        cases_path = os.path.join(out_dir, 'clusters_cases{:s}_{:s}{:s}.npz'.format(name, label, tag))
-        np.savez_compressed(cases_path, **pass_cases)
-        dark_path = os.path.join(out_dir, 'clusters_darkflight{:s}_{:s}{:s}.npz'.format(name, label, tag))
-        digest = casesDigest({key: val for key, val in pass_cases.items() if key not in ('kick_offset_m',
-            'kick_tilt_rad')}, mode='k_matched', dh=DARK_DH)
-        fly, note = darkFlightsToRun(dark_path, digest, rerun=rerun)
-        if note:
-            print("  {:s}: {:s}".format(os.path.basename(dark_path), note), flush=True)
-        if fly:
-            runOpenDarkflight(cases_path, dark_path, odf_python, odf_path=odf_path, mode='k_matched', dh=DARK_DH,
-                nproc=nproc)
-        with open(dark_path + '.sha256', 'w') as f:
-            f.write(digest + '\n')
-        with np.load(dark_path, allow_pickle=False) as npz:
-            dark[name] = {key: npz[key] for key in npz.files}
-        if not np.array_equal(dark[name]['index'], cases['index']):
-            raise ValueError("The dark flight results are not those of the cases")
-
-    dark, dark_deflected = dark[''], dark['_deflected']
+    # The passes of the dark flights: the pieces as MetSim leaves them, and deflected for C_S = 1 (OpenDarkflight for
+    #   the fragments, its port for the grains)
+    deflected = deflectedCases(cases)
+    dark = passFlights(cases, grain, out_dir, '_{:s}{:s}'.format(label, tag), odf_python, odf_path=odf_path,
+        nproc=nproc, rerun=rerun)
+    dark_deflected = passFlights(deflected, grain, out_dir, '_deflected_{:s}{:s}'.format(label, tag), odf_python,
+        odf_path=odf_path, nproc=nproc, rerun=rerun)
     dark['response_along_m'], dark['response_right_m'] = darkResponses(cases, dark, dark_deflected)
+
+    # A piece climbing at the hand-over in a pass is not flown: OpenDarkflight integrates in height downwards, and its
+    #   flight diverges
+    climbing = (cases['path_angle_deg'] <= 0) | (deflected['path_angle_deg'] <= 0)
+
+    # The basis of the own separation of the dark grains: the shift of the landing that an own separation to the
+    #   right, or up-and-forward, of the size of theirs gives, on top of the inherited deflection
+    if np.any(grain):
+        size, flown = grainBasisKicks(pieces, cases, int(data['seed']))
+        for name, unit in (('right', (1.0, 0.0)), ('up', (0.0, 1.0))):
+            tilt = np.column_stack([size*unit[0], size*unit[1]])
+            basis = withKick(cases, np.column_stack([size*flown*unit[0], size*flown*unit[1]]), tilt)
+            basis_deflected = deflectedCases(basis)
+            flights = passFlights(basis_deflected, grain, out_dir, '_own_{:s}_{:s}{:s}'.format(name, label, tag),
+                odf_python, nproc=nproc, grains_only=True)
+            along, right = darkResponses(basis, dark, flights)
+            dark['own_{:s}_along_m'.format(name)] = along - dark['response_along_m']
+            dark['own_{:s}_right_m'.format(name)] = right - dark['response_right_m']
+            climbing |= grain & (basis_deflected['path_angle_deg'] <= 0)
+    dark['climbing'] = climbing
 
     k0 = int(np.argmin(np.abs(levels)))
     combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
@@ -1579,8 +1778,11 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
 
     summary = summarizeClusters(props, n_meteorites, weights)
     summary.update({'n_runs': int(len(runs)), 'trigger': str(data.get('trigger', 'dyn_pressure')),
-        'n_dark_pieces': int(len(cases['index'])), 'wind': wind_model.sources, 'dark_dh_m': DARK_DH,
-        'opendf_path': str(dark['opendf_path'])})
+        'n_dark_pieces': int(len(cases['index'])), 'n_dark_grain_pieces': int(np.sum(grain)),
+        'n_dark_climbing': int(np.sum(climbing)),
+        'n_runs_dark_climbing': int(len(np.unique(np.asarray(cases['piece_run'])[climbing]))),
+        'wind': wind_model.sources, 'dark_dh_m': DARK_DH, 'opendf_path': str(dark['opendf_path']),
+        'grain_flights': FLIGHTS_SOURCE if np.any(grain) else None})
 
     return {'summary': summary, 'props': props, 'weights': weights, 'index': runs, 'maps': maps,
         'example': _exampleRun(props, n_meteorites, maps, weights, k0), 'k0': k0, 'n_meteorites': n_meteorites}

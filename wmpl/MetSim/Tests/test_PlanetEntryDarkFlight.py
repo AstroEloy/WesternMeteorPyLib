@@ -97,7 +97,7 @@ def _fatesData():
         'main_impact_angle_deg': np.array([[40.0, 35.0, 35.0, 35.0], [np.nan]*4]),
         'main_mass_kg': np.array([[0.5, 0.6, 0.6, 0.6], [np.nan]*4]),
         }
-    cases = {'mass_kg': np.array([0.6])}
+    cases = {'mass_kg': np.array([0.6]), 'path_angle_deg': np.array([30.0])}
     dark_out = {'index': np.array([0]), 'vel_ms': np.array([[np.nan, 1600.0, 1000.0, 400.0]]),
         'angle_deg': np.array([[np.nan, 36.0, 37.0, 38.0]]), 'time_s': np.array([[np.nan, 2.0, 5.0, 9.0]]),
         'distance_m': np.array([[np.nan, 3000.0, 6000.0, 9000.0]])}
@@ -122,6 +122,23 @@ def test_ground_fates_from_the_landing_speed():
         assert np.all(np.isnan(diam[1]))
 
     assert SURVIVAL_SPEED > MIN_CRATER_SPEED
+
+
+def test_climbing_hand_over_is_not_flown():
+    """ A main fragment whose ablation ends while it climbs is not flown: the climbing fate at every lower elevation,
+    no speed and no crater (the flight of OpenDarkflight in height diverges there). """
+
+    data, cases, dark_out = _fatesData()
+    cases['path_angle_deg'][0] = -0.2
+    dark_out['vel_ms'][0, 1:] = [6800.0, 7000.0, 7300.0]
+    fates = groundFates(data, cases, dark_out, 2100.0)
+
+    assert [FATES[k] for k in fates['fate'][0]] == ['ablating', 'climbing', 'climbing', 'climbing']
+    assert np.all(np.isnan(fates['speed_ms'][0, 1:]))
+    for diam in fates['crater_m'].values():
+        assert np.all(np.isnan(diam[0, 1:]))
+    out = summarizeFates(fates, np.array([0.2, 0.3, 0.1, 0.4]))
+    assert abs(out['fates']['climbing']['p'] - 0.8/2) < 1e-12 and out['fates']['crater']['p'] == 0.2/2
 
 
 def test_fate_probabilities_over_the_surface():
@@ -149,6 +166,7 @@ if __name__ == "__main__":
     test_profile_gives_back_the_density()
     test_gamma_follows_the_performed_entries()
     test_ground_fates_from_the_landing_speed()
+    test_climbing_hand_over_is_not_flown()
     test_fate_probabilities_over_the_surface()
 
     print("All PlanetEntryDarkFlight tests passed.")
