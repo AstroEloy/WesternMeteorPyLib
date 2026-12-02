@@ -115,8 +115,8 @@ from scipy.spatial import cKDTree
 
 from wmpl.MetSim.MetSimErosion import atmDensity
 from wmpl.MetSim.PlanetEntry import setupStudy, runSim, loadAtmosphereTable
-from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, sampleInputs, taskConstants, levelOutcomes, \
-    crossedLevel, weightedQuantiles, MIN_PIECE_MASS
+from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, loadAtmosphereSources, sampleInputs, taskConstants, \
+    levelOutcomes, crossedLevel, weightedQuantiles, MIN_PIECE_MASS
 from wmpl.MetSim.PlanetEntryDarkFlight import rebuildAtmosphere, nominalTemperature, runOpenDarkflight, DARK_TOP, \
     REGOLITH_NAMES
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MIN_CRATER_SPEED
@@ -1730,8 +1730,7 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
     if [p['index'] for p in pieces] != list(runs):
         raise ValueError("The saved pieces are not those of the runs")
 
-    with open(os.path.join(mc_dir, 'atmosphere_sources.json')) as f:
-        wind_model = windModelFromDirectory(wind_dir, json.load(f))
+    wind_model = windModelFromDirectory(wind_dir, loadAtmosphereSources(mc_dir))
 
     cases = darkCases(study, pieces, inputs, log_rho, atm_model.ht, wind_model, levels, int(data['seed']))
     grain = np.array([bool(pieces[int(j)]['dark']['grain'][int(r)]) for j, r in zip(cases['piece_run'],

@@ -50,8 +50,8 @@ import sys
 import numpy as np
 
 from wmpl.MetSim.PlanetEntry import setupStudy, loadAtmosphereTable
-from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, MarsAtmosphereModel, sampleInputs, terrainLevels, \
-    OUTCOMES, weightedQuantiles
+from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, loadAtmosphereSources, MarsAtmosphereModel, \
+    sampleInputs, terrainLevels, OUTCOMES, weightedQuantiles
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MARS_REGOLITH, MIN_CRATER_SPEED
 
 
@@ -95,8 +95,7 @@ def nominalTemperature(planet, atm_ht):
 def rebuildAtmosphere(study, mc_dir, levels):
     """ The atmosphere model of a Monte Carlo, from its atmosphere_sources.json (as in PlanetEntryMonteCarlo). """
 
-    with open(os.path.join(mc_dir, 'atmosphere_sources.json')) as f:
-        src = json.load(f)
+    src = loadAtmosphereSources(mc_dir)
 
     seasons = [(float(ls), path, float(dz)) for ls, path, dz in src['seasons']]
     local_times = [(float(lt), path, float(dz)) for lt, path, dz in src['local_times']]

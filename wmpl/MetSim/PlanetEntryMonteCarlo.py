@@ -966,6 +966,38 @@ def saveMonteCarlo(data, out_dir, name):
                 + [OUTCOMES[data['state'][i, k0]], data['main_velocity_kms'][i, k0], data['main_mass_kg'][i, k0]])
 
 
+def findMarsInput(path):
+    """ The path of an input profile of the Monte Carlo, or, if it is not there (the checkout it was given from was
+    moved or removed), the file of the same name in wmpl/share. Raise FileNotFoundError if it is in neither. """
+
+    if os.path.isfile(path):
+        return path
+
+    name = os.path.basename(path)
+    share = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'share')
+    for root, _, files in sorted(os.walk(share)):
+        if name in files:
+            return os.path.join(root, name)
+
+    raise FileNotFoundError("The profile {:s} is not at {:s} nor in {:s}".format(name, path, share))
+
+
+def loadAtmosphereSources(mc_dir):
+    """ The atmosphere_sources.json of a Monte Carlo (the seasons, local times, dust storm and their settings), with
+    the paths of the profiles (see findMarsInput). """
+
+    with open(os.path.join(mc_dir, 'atmosphere_sources.json')) as f:
+        src = json.load(f)
+
+    src['seasons'] = [[ls, findMarsInput(path), dz] for ls, path, dz in src['seasons']]
+    src['local_times'] = [[lt, findMarsInput(path), dz] for lt, path, dz in src['local_times']]
+    if src['dust_storm'] is not None:
+        src['dust_storm'] = [findMarsInput(src['dust_storm'][0]), findMarsInput(src['dust_storm'][1]),
+            src['dust_storm'][2]]
+
+    return src
+
+
 def loadMonteCarlo(path):
     """ Load a Monte Carlo saved with saveMonteCarlo. """
 

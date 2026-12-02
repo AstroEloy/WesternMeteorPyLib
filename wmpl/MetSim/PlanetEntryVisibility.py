@@ -35,7 +35,6 @@ from __future__ import print_function, division, absolute_import
 
 import argparse
 import csv
-import json
 import math
 import multiprocessing
 import os
@@ -44,7 +43,8 @@ import warnings
 import numpy as np
 
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, buildPlanetConstants, runSim
-from wmpl.MetSim.PlanetEntryMonteCarlo import MarsAtmosphereModel, loadMonteCarlo, terrainLevels
+from wmpl.MetSim.PlanetEntryMonteCarlo import MarsAtmosphereModel, loadMonteCarlo, loadAtmosphereSources, \
+    terrainLevels
 
 
 # Extinction (zenith extinction in mag per unit tau or per airmass, scale height in m)
@@ -288,8 +288,7 @@ def monteCarloAreas(study, mc_dir, n_sub, seed=1, n_workers=None):
     """
 
     data = loadMonteCarlo(os.path.join(mc_dir, 'mc_climatology.npz'))
-    with open(os.path.join(mc_dir, 'atmosphere_sources.json')) as f:
-        src = json.load(f)
+    src = loadAtmosphereSources(mc_dir)
 
     levels, _ = terrainLevels(study.terrain['hypsometry'])
     atm_model = MarsAtmosphereModel(study.planet, [tuple(x) for x in src['seasons']],

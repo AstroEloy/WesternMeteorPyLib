@@ -2,7 +2,10 @@
 
 from __future__ import print_function, division, absolute_import
 
+import json
 import math
+import os
+import tempfile
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +13,7 @@ import numpy as np
 from wmpl.MetSim.PlanetEntry import PLANETS, encounterSpeedOpik, AU
 from wmpl.MetSim.PlanetEntryMonteCarlo import encounterStates, sampleEncounters, impactPoint, periodicInterp, \
     terrainLevels, levelOutcomes, weightedQuantiles, OUTCOMES, depositionProfile, fateBudget, FATES, \
-    singleRunDeposition
+    singleRunDeposition, findMarsInput, loadAtmosphereSources
 from wmpl.MetSim.PlanetEntryMonteCarlo import taskConstants
 
 
@@ -83,6 +86,36 @@ def test_encounter_sampling_respects_season_range_and_reach():
     except ValueError:
         raised = True
     assert raised
+
+
+def test_atmosphere_sources_of_a_moved_checkout_are_found():
+    """ The profiles of a Monte Carlo whose paths are gone (the checkout moved or removed) are found under their
+    names in wmpl/share; one that is in neither place is named. """
+
+    tmp = tempfile.mkdtemp()
+    seasons = [[0.0, '/gone/MCD6.2_0N0E_Ls0_clim_ave_solar_above_areoid.csv', 0.0]]
+    local_times = [['03', '/gone/MCD6.2_0N0E_Ls160_clim_ave_solar_LT03_above_areoid.csv', 0.0]]
+    storm = ['/gone/MCD6.2_0N0E_Ls270_clim_ave_solar_above_areoid.csv',
+        '/gone/MCD6.2_0N0E_Ls270_dust_storm_ave_solar_above_areoid.csv', 0.0]
+    with open(os.path.join(tmp, 'atmosphere_sources.json'), 'w') as f:
+        json.dump({'seasons': seasons, 'local_times': local_times, 'dust_storm': storm, 'season_local_time_h': 0.0}, f)
+
+    src = loadAtmosphereSources(tmp)
+    paths = [src['seasons'][0][1], src['local_times'][0][1]] + list(src['dust_storm'][:2])
+    for path, gone in zip(paths, (seasons[0][1], local_times[0][1], storm[0], storm[1])):
+        assert os.path.isfile(path) and os.path.basename(path) == os.path.basename(gone)
+    assert src['seasons'][0][0] == 0.0 and src['dust_storm'][2] == 0.0
+
+    # A path that is still there is used as it is
+    here = os.path.join(tmp, 'here.csv')
+    open(here, 'w').close()
+    assert findMarsInput(here) == here
+
+    try:
+        findMarsInput('/gone/not_a_profile.csv')
+        assert False
+    except FileNotFoundError as e:
+        assert 'not_a_profile.csv' in str(e)
 
 
 def test_periodic_interpolation_wraps():
@@ -337,6 +370,7 @@ if __name__ == "__main__":
     test_impact_point_at_the_zenith_distance()
     test_encounters_with_a_circular_planet_have_the_opik_speed()
     test_encounter_sampling_respects_season_range_and_reach()
+    test_atmosphere_sources_of_a_moved_checkout_are_found()
     test_periodic_interpolation_wraps()
     test_terrain_levels_cover_the_surface()
     test_level_outcomes()
