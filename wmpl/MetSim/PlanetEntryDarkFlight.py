@@ -13,8 +13,8 @@ Every ground elevation of every run then has one of these fates for the main fra
     - 'dark_soft': ablation ended above, it lands slower than 0.5 km/s (no crater: a meteorite on the ground);
     - 'escaped': it leaves the atmosphere;
     - 'ablated': it is fully ablated;
-    - 'climbing': ablation ended above while the fragment was climbing (a grazing path past its perigee): it is not
-      flown, as OpenDarkflight integrates in height downwards and its flight diverges (speeds of 7-200 km/s).
+    - 'climbing': ablation ended above while the fragment was climbing (a grazing path past its lowest point): it is
+      not flown, as OpenDarkflight integrates in height downwards and its speed grows without limit.
 The crater of every impact of at least 0.5 km/s is computed with PlanetEntryCraters (main fragment only).
 
 Outputs (in --out, per Monte Carlo label): darkflight_cases.npz (hand-over states), darkflight_<mode>.npz

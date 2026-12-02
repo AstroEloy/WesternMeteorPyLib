@@ -13,7 +13,9 @@ import numpy as np
 from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displacement, pieceOrdinals, \
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
     clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, darkResponses, \
-    assembleClusters, pieceDeflections, grainSeparations, casesDigest, darkFlightsToRun, WIND_FREE_ABOVE
+    assembleClusters, pieceDeflections, grainSeparations, casesDigest, darkFlightsToRun, runBlocks, joinBlocks, \
+    WIND_FREE_ABOVE, FLIGHTS_SOURCE
+from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
 
@@ -174,7 +176,7 @@ def test_merging_follows_collins_equation_13():
 
 
 def _mergeAllPairs(x, y, diam):
-    """ The crater merging by comparing every pair after each merge (the version before the priority queue). """
+    """ The crater merging by comparing every pair after each merge. """
 
     x, y, diam = list(map(float, x)), list(map(float, y)), list(map(float, diam))
     while len(diam) > 1:
@@ -198,15 +200,16 @@ def _mergeAllPairs(x, y, diam):
     return np.array(x), np.array(y), np.array(diam)
 
 
-def test_queue_merging_is_the_all_pairs_merging():
-    """ The merging with the k-d tree and the priority queue gives, bit for bit, the craters of comparing every pair
-    after each merge: scattered craters, groups of identical grains at one point (MetSim's grain groups), chains,
-    exact ties on a grid and a large crater among small ones. """
+def test_merging_is_the_all_pairs_merging():
+    """ The merging (which keeps the closest partner of every crater) gives, bit for bit, the craters of comparing
+    every pair after each merge: scattered craters, groups of identical grains at one point (MetSim's grain groups),
+    chains, exact ties on a grid, a large crater among small ones, and many craters on top of each other with a large
+    one anywhere in the order. """
 
     rng = np.random.default_rng(11)
     n_merges = 0
-    for case in range(400):
-        kind = case%5
+    for case in range(600):
+        kind = case%6
         if kind == 0:
             n = rng.integers(2, 60)
             x, y = rng.uniform(0, 10, n), rng.uniform(0, 10, n)
@@ -226,10 +229,20 @@ def test_queue_merging_is_the_all_pairs_merging():
             gx, gy = np.meshgrid(np.arange(side)*0.5, np.arange(side)*0.5)
             x, y = gx.ravel(), gy.ravel()
             d = np.full(len(x), rng.choice([0.4, 0.5, 0.6, 1.0]))
-        else:
+        elif kind == 4:
             n = rng.integers(10, 80)
             x, y = rng.normal(0, 3, n), rng.normal(0, 3, n)
             d = np.concatenate([[rng.uniform(1, 3)], rng.uniform(0.02, 0.3, n - 1)])
+        else:
+            n = rng.integers(5, 50)
+            x, y = rng.normal(0, 0.15, n), rng.normal(0, 0.15, n)
+            d = np.exp(rng.normal(np.log(0.2), 0.7, n))
+            d[rng.integers(n)] = rng.uniform(1, 3)
+
+        # In any order
+        if rng.random() < 0.5:
+            order = rng.permutation(len(x))
+            x, y, d = np.asarray(x)[order], np.asarray(y)[order], np.asarray(d)[order]
 
         ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
         n_merges += len(x) - len(ref[2])
@@ -237,26 +250,53 @@ def test_queue_merging_is_the_all_pairs_merging():
             assert a.shape == b.shape and np.array_equal(a, b), case
 
     # Most configurations merge
-    assert n_merges > 2000
+    assert n_merges > 4000
 
 
-def test_coincident_craters_merge_set_by_set_only_when_it_is_the_same():
-    """ Craters at exactly one place are merged set by set first; a crater at another place closer than the shifts
-    of that merging could interleave with it, so then all are merged together (the same craters either way). """
+def test_merging_of_coincident_craters():
+    """ Craters at exactly one place, at places a rounding apart, and between other craters: those of comparing every
+    pair; the merged crater keeps the place of the first. """
 
-    module = sys.modules['wmpl.MetSim.PlanetEntryClusters']
-    x, y, d = [3.3, 3.3, 3.3, 5.0], [0.0]*4, [0.5]*4
-    assert module._mergeCoincident(np.array(x), np.array(y), np.array(d)) is not None
+    for x, y, d in (([3.3, 3.3, 3.3, 5.0], [0.0]*4, [0.5]*4),
+        ([3.3, 3.3, 3.3, np.nextafter(3.3, 0.0)], [0.0]*4, [0.5]*4),
+        ([1.0, 5.0, 1.0, 9.0, 1.0], [0.0]*5, [0.4, 0.6, 0.4, 0.5, 0.4])):
+        ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
+        assert all(np.array_equal(a, b) for a, b in zip(ref, new))
+    assert new[0].tolist() == [1.0, 5.0, 9.0]
 
-    x[3] = np.nextafter(3.3, 0.0)
-    assert module._mergeCoincident(np.array(x), np.array(y), np.array(d)) is None
-    ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
-    assert all(np.array_equal(a, b) for a, b in zip(ref, new))
+    # The place of each crater left in the input
+    assert mergeOverlapping(x, y, d)[3].tolist() == [0, 1, 3]
+    assert mergeOverlapping([2.0], [3.0], [0.5])[3].tolist() == [0] and len(mergeCraters([], [], [])[2]) == 0
 
-    # The members of a set in between other craters: the merged crater keeps the place of the first
-    x, y, d = [1.0, 5.0, 1.0, 9.0, 1.0], [0.0]*5, [0.4, 0.6, 0.4, 0.5, 0.4]
-    ref, new = _mergeAllPairs(x, y, d), mergeCraters(x, y, d)
-    assert all(np.array_equal(a, b) for a, b in zip(ref, new)) and new[0][0] == 1.0
+
+def test_merging_limit_and_ties():
+    """ Two craters exactly at the limit do not merge, a little closer they do; and of two partners equally close, one
+    of them made by a merge, the first in the order is taken. """
+
+    # The limit of two craters of 1 m: 0.75*0.5 + 0.25*1 m
+    for dist, n in ((0.625, 2), (np.nextafter(0.625, 0.0), 1), (np.nextafter(0.625, 1.0), 2)):
+        assert len(mergeCraters([0.0, dist], [0.0, 0.0], [1.0, 1.0])[2]) == n
+
+    # Two craters of 1 m at -0.55 m merge first, into one as large as the fourth crater, at 0.55 m: the crater in the
+    #   middle merges with the first of them in the order, and not with the other after that
+    for order in ([0, 1, 2, 3], [3, 0, 1, 2], [1, 3, 0, 2], [0, 3, 1, 2]):
+        x = np.array([0.0, -0.55, -0.55, 0.55])[order]
+        d = np.array([1.0, 1.0, 1.0, 2.0**(1.0/3)])[order]
+        ref, new = _mergeAllPairs(x, np.zeros(4), d), mergeCraters(x, np.zeros(4), d)
+        assert len(new[2]) == 2 and all(np.array_equal(a, b) for a, b in zip(ref, new)), order
+
+
+def test_merging_needs_positions_and_diameters():
+    """ A crater without a position or a diameter, or lists of different lengths, stop the merging. """
+
+    for x, y, d in (([0.0, np.nan], [0.0, 0.0], [1.0, 1.0]), ([0.0, 1.0], [0.0, np.inf], [1.0, 1.0]),
+        ([0.0, 1.0], [0.0, 0.0], [1.0, 0.0]), ([0.0, 1.0], [0.0, 0.0], [1.0, np.nan]),
+        ([0.0, 1.0, 2.0], [0.0, 0.0], [1.0, 1.0])):
+        try:
+            mergeCraters(x, y, d)
+            assert False, (x, y, d)
+        except ValueError:
+            pass
 
 
 def test_cluster_properties_definitions():
@@ -299,6 +339,36 @@ def test_distant_craters_make_another_site():
 
     # A chain of craters 1.5 km apart is one site
     assert len(set(impactSites(np.array([0.0, 1500.0, 3000.0]), np.zeros(3), link=2000.0))) == 1
+
+
+def test_impact_sites_are_the_single_linkage():
+    """ The sites are the groups of craters joined by steps of at most link, named after their first crater, whether
+    or not the craters are all within link of each other. """
+
+    rng = np.random.default_rng(3)
+    n_sites = []
+    for case in range(150):
+        n = int(rng.integers(1, 30))
+        spread = rng.choice([300.0, 1500.0, 6000.0, 20000.0])
+        x, y = rng.uniform(0, spread, n), rng.uniform(0, spread, n)
+
+        # A group takes in the craters within link of any of its craters until there is none left
+        ref = np.full(n, -1)
+        for first in range(n):
+            if ref[first] >= 0:
+                continue
+            ref[first] = first
+            grown = True
+            while grown:
+                near = np.array([np.min(np.hypot(x[ref == first] - x[k], y[ref == first] - y[k])) <= 2000.0
+                    for k in range(n)])
+                grown = bool(np.any(near & (ref < 0)))
+                ref[near] = first
+        assert np.array_equal(impactSites(x, y, link=2000.0), ref), case
+        n_sites.append(len(np.unique(ref)))
+
+    # One site, and several
+    assert min(n_sites) == 1 and max(n_sites) > 5 and sum(n > 1 for n in n_sites) > 40
 
 
 def test_wind_direction_convention():
@@ -457,7 +527,7 @@ def test_craters_need_a_position():
         runCraters(p, dark_res, levels, [(1.5, 'collins2022')], [1, 2, 3])
         assert False
     except ValueError as e:
-        assert 'position' in str(e)
+        assert 'position in run 0 at level 0 m' in str(e)
 
 
 def test_assembly_in_several_processes():
@@ -480,6 +550,24 @@ def test_assembly_in_several_processes():
     # The runs differ (their own separation azimuths), so the order is tested
     d_med = one[0][(1.5, 'collins2022', 0.5)]['d_med'][:, 0]
     assert len(set(np.round(d_med, 6))) == 3
+
+    # The runs in two blocks, joined: as in one
+    parts = []
+    for rows in (slice(0, 1), slice(1, 3)):
+        props, n_meteorites, maps = assembleClusters(pieces[rows], {key: val[rows] for key, val in dark.items()},
+            levels, 9, combos, map_level=0)
+        parts.append({'props': props, 'n_meteorites': n_meteorites, 'maps': maps, 'n_dark': len(pieces[rows]),
+            'n_grains': 2, 'n_climbing': 1, 'runs_climbing': 1, 'opendf_path': FLIGHTS_SOURCE if rows.start == 0
+            else 'opendf'})
+    joined = joinBlocks(parts)
+    for key in one[0]:
+        for q in one[0][key]:
+            assert np.array_equal(one[0][key][q], joined['props'][key][q], equal_nan=True), (key, q)
+    assert np.array_equal(one[1], joined['n_meteorites'])
+    assert all(np.array_equal(a['x'], b['x']) for a, b in zip(one[2], joined['maps'])) and len(joined['maps']) == 3
+    assert [joined[key] for key in ('n_dark', 'n_grains', 'n_climbing', 'runs_climbing')] == [3, 4, 2, 2]
+    assert joined['opendf_path'] == 'opendf'
+    assert joinBlocks(parts[:1])['opendf_path'] == FLIGHTS_SOURCE
 
     # Each run has its own dark flight: its dark piece lands 900 + index m along the ground from its hand-over
     for p, crater_map in zip(pieces, one[2]):
@@ -515,6 +603,28 @@ def _grainRun(events=(), parent_main=True, parent_cid=-1, parent_serial=-1, n_gr
         'response_along_m', 'response_right_m')}
 
     return p, dark_res, levels
+
+
+def test_runs_in_blocks():
+    """ The blocks of runs are consecutive, take all the runs, and have at most the given number of dark pieces, unless
+    a run alone has more; one block if all the pieces fit. """
+
+    assert runBlocks([3, 4, 2], max_pieces=100) == [(0, 3)]
+    assert runBlocks([3, 4, 2], max_pieces=9) == [(0, 3)]
+    assert runBlocks([3, 4, 2, 8, 1, 1], max_pieces=8) == [(0, 2), (2, 3), (3, 4), (4, 6)]
+    assert runBlocks([20, 1, 20], max_pieces=8) == [(0, 1), (1, 2), (2, 3)]
+    assert runBlocks([0, 0, 0, 5, 0], max_pieces=4) == [(0, 3), (3, 4), (4, 5)]
+    assert runBlocks([5], max_pieces=2) == [(0, 1)]
+
+    rng = np.random.default_rng(2)
+    n_dark = rng.integers(0, 3000, 500)
+    blocks = runBlocks(n_dark, max_pieces=10000)
+    assert [b[0] for b in blocks] == [0] + [b[1] for b in blocks[:-1]] and blocks[-1][1] == 500
+    sizes = [int(np.sum(n_dark[a:b])) for a, b in blocks]
+    assert max(sizes) <= 10000
+
+    # No block could take the next run too
+    assert all(size + n_dark[b] > 10000 for size, (_, b) in zip(sizes[:-1], blocks[:-1]))
 
 
 def test_grain_separation_follows_collins_equation_9():
@@ -662,6 +772,160 @@ def test_dark_grains_land_at_their_own_places():
     assert _craters(slow, [(1.5, 'collins2022')])[1]['n_meteorites'][0] == 6
 
 
+def _everyKindOfPiece():
+    """ A run with every kind of piece, at three ground elevations: the main fragment, new fragments of an F entry and
+    grains which arrive ablating at some of them, one too slow for a crater, and dark fragments and grains (also a
+    grain of a fragment without mass left, one climbing at the hand-over, one whose hand-over is below some of the
+    levels, one that had reached a level before, a slow landing). """
+
+    rng = np.random.default_rng(5)
+    nan = np.nan
+    levels = np.array([-2000.0, 0.0, 2500.0])
+    events = [_event(12, 'F', 3, 1.5e5, 3e-3, 0.6, 0.09, 10.0), _event(13, 'EF', 1, 1.6e5, 5e-3, 0.5, 0.1, 11.0)]
+
+    # (entry, main, grain, grains, mass, speed, ID, birth parent (main, entry, serial, mass)), at the levels
+    kinds_a = [(-1, True, False, 1, 0.33, 5000.0, 0, None, (0, 1, 2)),
+        (12, False, False, 1, 0.03, 4200.0, 1, None, (1, 2)), (12, False, False, 1, 0.03, 4100.0, 2, None, (1, 2)),
+        (13, False, False, 1, 0.08, 4600.0, 3, None, (0, 1, 2)),
+        (-1, False, True, 5, 0.004, 4400.0, 70, (True, -1, -1, 0.5), (0, 1, 2)),
+        (12, False, True, 4, 0.006, 4300.0, 71, (False, 12, 1, 0.04), (1, 2)),
+        (13, False, True, 3, 0.002, 450.0, 72, (False, 13, 0, 0.1), (2,)),
+        (13, False, True, 2, 0.003, 3900.0, 73, (False, 13, 0, 0.0), (0, 1))]
+    rows = [(k, kind) for k in range(3) for kind in kinds_a if k in kind[8]]
+    a = {'level': np.array([k for k, _ in rows], dtype=np.int16),
+        'length': np.array([1.70e5 + 1800.0*(2 - k) + 10.0*i for i, (k, _) in enumerate(rows)]),
+        'zenith': np.radians(47.0 + rng.uniform(-1, 1, len(rows)))}
+    kinds_d = [(-1, True, False, 1, 0.5, 2500.0, 10, None), (12, False, False, 1, 0.03, 2500.0, 11, None),
+        (12, False, False, 1, 0.03, 2500.0, 12, None), (-1, False, True, 6, 0.02, 2500.0, 80, (True, -1, -1, 0.5)),
+        (13, False, True, 4, 0.01, 2500.0, 81, (False, 13, 0, 0.0)), (13, False, False, 1, 0.06, 2500.0, 13, None),
+        (12, False, True, 3, 0.01, 2500.0, 82, (False, 12, 2, 0.02)), (13, False, False, 1, 0.05, 2500.0, 14, None),
+        (12, False, False, 1, 0.02, 2500.0, 15, None)]
+    n_d = len(kinds_d)
+    d = {'height': np.array([4000.0, 3000.0, 1000.0, 5000.0, 3500.0, 2600.0, 4100.0, 5200.0, 2700.0]),
+        'length': 1.6e5 + 500.0*np.arange(n_d), 'zenith': np.full(n_d, math.radians(48.0)),
+        'lowest': np.array([nan, nan, nan, nan, nan, nan, nan, 0.0, nan]), 'gamma': np.full(n_d, 0.8)}
+    for group, kinds in ((a, [kind for _, kind in rows]), (d, kinds_d)):
+        birth = [kind[7] for kind in kinds]
+        group.update({'cid': np.array([kind[0] for kind in kinds], dtype=np.int16),
+            'main': np.array([kind[1] for kind in kinds]), 'grain': np.array([kind[2] for kind in kinds]),
+            'n_grains': np.array([kind[3] for kind in kinds], dtype=np.int32),
+            'mass': np.array([kind[4] for kind in kinds]), 'velocity': np.array([kind[5] for kind in kinds]),
+            'id': np.array([kind[6] for kind in kinds], dtype=np.int64),
+            'birth_length': np.array([nan if b is None else 1.52e5 for b in birth]),
+            'birth_mass': np.array([nan if b is None else 1.2*kind[4] for kind, b in zip(kinds, birth)]),
+            'birth_rho': np.array([nan if b is None else 3000.0 for b in birth]),
+            'birth_air_density': np.array([nan if b is None else 4e-3 for b in birth]),
+            'birth_parent_main': np.array([b is not None and b[0] for b in birth]),
+            'birth_parent_cid': np.array([-1 if b is None else b[1] for b in birth], dtype=np.int16),
+            'birth_parent_serial': np.array([-1 if b is None else b[2] for b in birth], dtype=np.int16),
+            'birth_parent_mass': np.array([nan if b is None else b[3] for b in birth]),
+            'birth_parent_rho': np.array([nan if b is None else 2100.0 for b in birth])})
+    p = {'index': 4, 'events': events, 'line': (140e3, math.radians(45.0), 3389500.0), 'rho': 2100.0,
+        'shape_factor': 1.21, 'arrive': a, 'dark': d}
+
+    # Flights: not a number above the hand-overs; the own separations only of the grains
+    dark_res = {key: rng.uniform(low, high, (n_d, 3)) for key, low, high in (('vel_ms', 600.0, 2400.0),
+        ('angle_deg', 20.0, 70.0), ('along_m', 100.0, 9000.0), ('cross_m', -50.0, 50.0),
+        ('response_along_m', -30.0, 30.0), ('response_right_m', -30.0, 30.0), ('own_right_along_m', -2.0, 2.0),
+        ('own_right_right_m', 20.0, 60.0), ('own_up_along_m', 20.0, 60.0), ('own_up_right_m', -2.0, 2.0))}
+    dark_res['vel_ms'][5] = 300.0
+    above = d['height'][:, None] <= levels[None, :]
+    for key, val in dark_res.items():
+        val[above] = nan
+        if key.startswith('own_'):
+            val[~d['grain']] = nan
+    dark_res['climbing'] = np.array([False]*8 + [True])
+
+    return p, dark_res, levels
+
+
+def _cratersOneByOne(p, dark_res, levels, k, c_s, soil, rng_seed):
+    """ The craters of a ground elevation, piece by piece and grain by grain: (x, y, D, dark flight or not), and the
+    number of pieces landing below 0.5 km/s. """
+
+    off_a, _ = pieceDeflections(p, rng_seed)
+    own_a, own_d = grainSeparations(p, rng_seed)
+    a, d, line, level, scale = p['arrive'], p['dark'], p['line'], levels[k], math.sqrt(c_s)
+    out, n_slow = [], 0
+
+    dia_a = craterDiameter(a['mass'], a['velocity'], 90 - np.degrees(a['zenith']), p['rho'], params=soil)
+    for r in np.nonzero(a['level'] == k)[0]:
+        dia = dia_a[r]
+        if not np.isfinite(dia):
+            continue
+        x, y = arrivalPosition(a['length'][r], a['zenith'][r], level, line, scale*off_a[r])
+        for g in range(a['n_grains'][r]):
+            own = np.zeros(2) if own_a[r] is None else own_a[r][g]
+            out.append((x + scale*own[1]/math.cos(a['zenith'][r]), y + scale*own[0], dia, False))
+
+    for r in range(len(d['mass'])):
+        if (d['height'][r] <= level) or (np.isfinite(d['lowest'][r]) and (d['lowest'][r] <= level)) \
+                or dark_res['climbing'][r]:
+            continue
+        n_slow += d['n_grains'][r] if dark_res['vel_ms'][r, k] < 500.0 else 0
+        dia = craterDiameter(np.full(len(levels), d['mass'][r]), dark_res['vel_ms'][r], dark_res['angle_deg'][r],
+            p['rho'], params=soil)[k]
+        if not np.isfinite(dia):
+            continue
+        x, y = darkPosition(d['length'][r], level, line, dark_res['along_m'][r, k], dark_res['cross_m'][r, k],
+            dark_res['response_along_m'][r, k], dark_res['response_right_m'][r, k], scale)
+        for g in range(d['n_grains'][r]):
+            along = right = 0.0
+            if own_d[r] is not None:
+                tilt = own_d[r][1][g]
+                size = math.hypot(*own_d[r][1][0])
+                if size > 0:
+                    cos_az, sin_az = tilt[0]/size, tilt[1]/size
+                    along = cos_az*dark_res['own_right_along_m'][r, k] + sin_az*dark_res['own_up_along_m'][r, k]
+                    right = cos_az*dark_res['own_right_right_m'][r, k] + sin_az*dark_res['own_up_right_m'][r, k]
+            out.append((x + scale*along, y + scale*right, dia, True))
+
+    return [np.array(v) for v in zip(*out)], n_slow
+
+
+def test_craters_of_every_kind_of_piece():
+    """ The craters of a run, all at once, are those of its pieces and grains one by one, in the same order, at every
+    ground elevation, separation and soil: their places, diameters, properties, the map, and the meteorites. """
+
+    module = sys.modules['wmpl.MetSim.PlanetEntryClusters']
+    p, dark_res, levels = _everyKindOfPiece()
+    rng_seed = [9, 4, 2026]
+    combos = [(0.0, 'collins2022'), (1.5, 'collins2022'), (1.5, 'williams2014')]
+
+    captured = []
+    merge = module.mergeCraters
+
+    def _capture(x, y, diam):
+        captured.append((np.array(x), np.array(y), np.array(diam)))
+        return merge(x, y, diam)
+
+    module.mergeCraters = _capture
+    try:
+        out = runCraters(p, dark_res, levels, combos, rng_seed, map_level=1)
+    finally:
+        module.mergeCraters = merge
+
+    n_craters = []
+    for k in range(len(levels)):
+        for j, (c_s, soil) in enumerate(combos):
+            (x, y, dia, dark), n_slow = _cratersOneByOne(p, dark_res, levels, k, c_s, soil, rng_seed)
+            got = captured[len(combos)*k + j]
+            assert all(np.array_equal(u, v) for u, v in zip(got, (x, y, dia))), (k, c_s, soil)
+            n_craters.append(len(x))
+            for md in (1.0, 0.5):
+                ref = clusterProperties(*_mergeAllPairs(x, y, dia), min_diam=md)
+                for q, val in ref.items():
+                    assert np.array_equal(out[(c_s, soil, md)][q][k], val, equal_nan=True), (k, c_s, soil, md, q)
+            if (k == 1) and (c_s, soil) == (1.5, 'collins2022'):
+                for key, val in zip(('x', 'y', 'd', 'dark'), (x, y, dia, dark)):
+                    assert np.array_equal(out['map'][key], val), key
+        assert out['n_meteorites'][k] == n_slow
+
+    # Arrivals 9, 15 and 13 (the slow grains make none) and dark craters 17, 16 and 15 (one at -2 km of the piece that
+    #   had reached 0 km, none of the climbing one nor of the slow landing, the meteorite)
+    assert n_craters == [26, 26, 26, 31, 31, 31, 28, 28, 28] and out['n_meteorites'].tolist() == [1, 1, 1]
+
+
 def test_saved_dark_flights_are_used_only_for_their_cases():
     """ Dark flights saved for other cases are flown again; without a digest (an earlier version) they are used. """
 
@@ -732,20 +996,25 @@ if __name__ == "__main__":
     test_arrival_shift_is_a_line_plane_intersection()
     test_deflected_start_round_trip()
     test_merging_follows_collins_equation_13()
-    test_queue_merging_is_the_all_pairs_merging()
-    test_coincident_craters_merge_set_by_set_only_when_it_is_the_same()
+    test_merging_is_the_all_pairs_merging()
+    test_merging_of_coincident_craters()
+    test_merging_limit_and_ties()
+    test_merging_needs_positions_and_diameters()
     test_cluster_properties_definitions()
     test_distant_craters_make_another_site()
+    test_impact_sites_are_the_single_linkage()
     test_wind_direction_convention()
     test_wind_model_surface_height_and_free_atmosphere()
     test_synthetic_run_craters()
     test_dark_shift_between_the_two_hand_overs()
     test_craters_need_a_position()
     test_assembly_in_several_processes()
+    test_runs_in_blocks()
     test_grain_separation_follows_collins_equation_9()
     test_grain_takes_the_deflection_of_its_parent_until_its_release()
     test_grains_of_a_group_make_their_own_craters()
     test_dark_grains_land_at_their_own_places()
+    test_craters_of_every_kind_of_piece()
     test_saved_dark_flights_are_used_only_for_their_cases()
     test_grain_pieces_need_their_birth()
     test_cases_digest_tells_other_cases()

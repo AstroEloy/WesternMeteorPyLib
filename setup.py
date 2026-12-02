@@ -152,6 +152,8 @@ cython_modules = [
     Extension('wmpl.MetSim.MetSimErosionCyTools', sources=['wmpl/MetSim/MetSimErosionCyTools.pyx'], \
         include_dirs=[numpy.get_include()]),
     Extension('wmpl.MetSim.PlanetEntryDarkFlightCy', sources=['wmpl/MetSim/PlanetEntryDarkFlightCy.pyx'], \
+        include_dirs=[numpy.get_include()]),
+    Extension('wmpl.MetSim.PlanetEntryCratersCy', sources=['wmpl/MetSim/PlanetEntryCratersCy.pyx'], \
         include_dirs=[numpy.get_include()])
     ]
 
