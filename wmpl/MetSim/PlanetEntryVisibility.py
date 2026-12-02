@@ -42,7 +42,7 @@ import warnings
 
 import numpy as np
 
-from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, buildPlanetConstants, runSim
+from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, buildPlanetConstants, runSim, movableText
 from wmpl.MetSim.PlanetEntryMonteCarlo import MarsAtmosphereModel, loadMonteCarlo, loadAtmosphereSources, \
     terrainLevels
 
@@ -392,9 +392,11 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
     ax.set_xlabel('Camera limiting magnitude')
     ax.set_ylabel('Detection area (km$^2$)')
     ax.legend(loc='upper left')
-    ax.annotate('', xy=(M_LIMS[-1] - 1.0, 2e3), xytext=(M_LIMS[-1], 2e3),
+    low, high = ax.get_ylim()
+    area = max(2e3, low*(high/low)**0.05)
+    ax.annotate('', xy=(M_LIMS[-1] - 1.0, area), xytext=(M_LIMS[-1], area),
         arrowprops=dict(arrowstyle='<->', color=COLOR_OBS, linewidth=0.8))
-    ax.text(M_LIMS[-1] - 0.5, 2.4e3, 'luminous efficiency\nx2.5', ha='center', va='bottom', fontsize=7.5,
+    ax.text(M_LIMS[-1] - 0.5, 1.2*area, 'luminous efficiency\nx2.5', ha='center', va='bottom', fontsize=7.5,
         color=COLOR_OBS)
     _panelLabel(ax, 'b')
 
@@ -426,15 +428,17 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
             ax.axvspan(d0, d1, color=COLOR_MUTED, alpha=0.12, linewidth=0)
         else:
             ax.axvline(d0, color=COLOR_MUTED, linewidth=1.0)
-        ax.text(math.sqrt(d0*d1), 0.02 + 0.07*(k%2), '{:d}'.format(k + 1), transform=ax.get_xaxis_transform(),
-            ha='center', va='bottom', fontsize=8, color=COLOR_OBS)
+        movableText(ax, [(math.sqrt(d0*d1), 0.02 + 0.07*(k%2), 'center', 'bottom'),
+            (math.sqrt(d0*d1), 0.98 - 0.07*(k%2), 'center', 'top')], '{:d}'.format(k + 1),
+            transform=ax.get_xaxis_transform(), fontsize=8, color=COLOR_OBS)
     ax.set_xscale('log')
     ax.invert_yaxis()
     ax.set_xlabel('Spacecraft altitude above the point under the fireball (km)')
     ax.set_ylabel('Peak apparent magnitude (nadir view)')
     ax.legend(loc='upper right')
-    ax.text(0.02, 0.98, '\n'.join('{:d} {:s}'.format(k + 1, c[0]) for k, c in enumerate(ORBIT_CLASSES)),
-        transform=ax.transAxes, ha='left', va='top', fontsize=7.5, color=COLOR_OBS)
+    movableText(ax, [(0.02, 0.98, 'left', 'top'), (0.02, 0.12, 'left', 'bottom'), (0.98, 0.98, 'right', 'top'),
+        (0.98, 0.12, 'right', 'bottom')], '\n'.join('{:d} {:s}'.format(k + 1, c[0]) for k, c in
+        enumerate(ORBIT_CLASSES)), transform=ax.transAxes, fontsize=7.5, color=COLOR_OBS)
     _panelLabel(ax, 'c')
 
     fig.tight_layout()

@@ -48,7 +48,8 @@ import matplotlib.transforms
 from wmpl.MetSim.PlanetEntry import PLANETS, setupStudy, planetConstants, runSim, runSummary, luminousSegment, \
     entrySpeed, arrivalStates, areaFractionAbove, loadAtmosphereTable, _finiteTrack
 import wmpl.MetSim.MetSimErosion as MetSimErosion
-from wmpl.MetSim.PlanetEntry import keepLegendsOffData, coverLimits, visibleHeights, pressureHeights
+from wmpl.MetSim.PlanetEntry import keepLegendsOffData, keepTextsOffData, movableText, coverLimits, \
+    visibleHeights, pressureHeights, limitingMagnitudes
 
 
 # Colors (validated default palette: blue and red slots), neutral inks for observations and guides
@@ -98,8 +99,11 @@ def _panelLabel(ax, label):
 
 
 def _save(fig, out_dir, name):
-    """ Save the figure as PNG and PDF, with no legend covering the data (PlanetEntry.keepLegendsOffData). """
+    """ Save the figure as PNG and PDF, with no legend or movable text covering the data (PlanetEntry.keepTextsOffData
+    and keepLegendsOffData). """
 
+    for k, text in keepTextsOffData(fig):
+        print("  {:s}: text of axes {:d} moved: {:s}".format(name, k, text.split('\n')[0]))
     for k, done in keepLegendsOffData(fig, verbose=False):
         print("  {:s}: legend of axes {:d} moved {:s}".format(name, k, done))
     paths = []
@@ -133,9 +137,9 @@ def _terrainBand(ax, study, labels=True):
 
     if labels:
         trans = matplotlib.transforms.blended_transform_factory(ax.transAxes, ax.transData)
-        ax.text(0.01, band[1], '95% of the surface', color=COLOR_OBS, fontsize=7.5, transform=trans,
-            va='bottom', ha='left')
-        ax.text(0.01, 0, 'mean surface', color=COLOR_OBS, fontsize=7.5, transform=trans, va='bottom', ha='left')
+        for ht, label in ((band[1], '95% of the surface'), (0, 'mean surface')):
+            movableText(ax, [(0.01, ht, 'left', 'bottom'), (0.99, ht, 'right', 'bottom'),
+                (0.5, ht, 'center', 'bottom')], label, color=COLOR_OBS, fontsize=7.5, transform=trans)
 
 
 def loadCompareProfile(spec):
@@ -529,7 +533,8 @@ def figSpeedMass(study, runs, out_dir):
 
     ax_v.set_xlabel('Leading fragment speed (km/s)')
     ax_v.set_ylabel('Height above the mean surface (km)')
-    ax_v.set_ylim(_bottomKm(study), 100)
+    ax_v.set_ylim(*coverLimits((_bottomKm(study), 100), [max(pressureHeights(res) for res, _, _, _ in series)],
+        margin=3))
     ax_v.legend(loc='upper left')
     _panelLabel(ax_v, '(a) Speed')
 
@@ -546,7 +551,7 @@ def figBeginEnd(study, runs, out_dir):
 
     planet = study.planet['name']
     traj = study.traj
-    mag_lims = np.arange(-9, 4.01, 0.25)
+    mag_lims = limitingMagnitudes(study.mag_beg, study.mag_end)
 
     fig, ax = plt.subplots(figsize=(7, 5.8))
 
@@ -570,7 +575,8 @@ def figBeginEnd(study, runs, out_dir):
 
     _terrainBand(ax, study)
     ax.set_xlim(mag_lims[-1], mag_lims[0])
-    ax.set_ylim(_bottomKm(study), 110)
+    ax.set_ylim(*coverLimits((_bottomKm(study), 110), [max(np.max(visibleHeights(res, faint=study.mag_beg), initial=0)
+        for res in (study.results_earth, runs['nominal']))], margin=3))
     ax.set_xlabel('Absolute limiting magnitude')
     ax.set_ylabel('Height above the mean surface (km)')
     ax.legend(loc='center left')

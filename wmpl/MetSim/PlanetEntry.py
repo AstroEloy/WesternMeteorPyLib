@@ -1235,6 +1235,15 @@ def pressureHeights(results, min_kpa=1.0):
     return float(np.max(ht[ok], initial=0))/1000
 
 
+def limitingMagnitudes(*thresholds):
+    """ Limiting magnitudes (every 0.25 mag) of the figures of the begin and end heights: from -9 to 4, or from
+    brighter or to fainter ones if the thresholds of the observations are beyond them. """
+
+    bright, faint = coverLimits((-9, 4), thresholds, margin=0.5)
+
+    return np.arange(math.floor(4*bright)/4, math.ceil(4*faint)/4 + 0.01, 0.25)
+
+
 def brightestMagnitude(*runs):
     """ Brightest absolute magnitude of the runs. """
 
@@ -1274,10 +1283,11 @@ def _runs(mask):
     return zip(np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0])
 
 
-def _drawnData(ax):
+def _drawnData(ax, skip=None, bars=True):
     """ What a legend must not cover in an axes, in display coordinates: points along the lines (also reference lines,
     step histograms and the edges of the shaded areas between curves) and the markers, and the boxes of the bars,
-    other filled shapes and the texts. Spans across the whole axes (background bands) are not counted. """
+    other filled shapes and the texts (but the text skip; without the bars if not bars). Spans across the whole axes
+    (background bands) are not counted. """
 
     from matplotlib.collections import LineCollection, PathCollection, PolyCollection
     import matplotlib.patches as mpatches
@@ -1286,7 +1296,7 @@ def _drawnData(ax):
 
     renderer = ax.figure.canvas.get_renderer()
     for text in ax.texts:
-        if text.get_visible() and text.get_text().strip():
+        if text.get_visible() and text.get_text().strip() and (text is not skip):
             boxes.append(text.get_window_extent(renderer))
 
     for line in ax.get_lines():
@@ -1319,7 +1329,7 @@ def _drawnData(ax):
         if isinstance(patch, mpatches.StepPatch) or (not patch.get_fill()):
             for poly in patch.get_path().to_polygons(closed_only=False):
                 points.append(_densify(patch.get_transform().transform(poly)))
-        else:
+        elif bars:
             boxes.append(patch.get_window_extent())
 
     pts = np.vstack(points) if points else np.zeros((0, 2))
@@ -1333,8 +1343,8 @@ def _drawnData(ax):
     return pts, boxes
 
 
-def _legendOverlap(fig, legend, renderer, clearance=3.0):
-    """ Number of drawn points and boxes of every axes of the figure under the legend, or closer to it than
+def _legendOverlap(fig, legend, renderer, clearance=3.0, bars=True):
+    """ Number of drawn points and boxes of every axes of the figure under the legend (or a text), or closer to it than
     clearance (display pixels). """
 
     box = legend.get_window_extent(renderer)
@@ -1342,7 +1352,7 @@ def _legendOverlap(fig, legend, renderer, clearance=3.0):
 
     count = 0
     for ax in fig.axes:
-        pts, boxes = _drawnData(ax)
+        pts, boxes = _drawnData(ax, skip=legend, bars=bars)
         if len(pts):
             count += int(np.sum((pts[:, 0] > x0) & (pts[:, 0] < x1) & (pts[:, 1] > y0) & (pts[:, 1] < y1)))
         for b in boxes:
@@ -1350,6 +1360,70 @@ def _legendOverlap(fig, legend, renderer, clearance=3.0):
                 count += 1
 
     return count
+
+
+def movableText(ax, places, text, **kwargs):
+    """ A text of an axes with the places where it can be, in order of preference: keepTextsOffData leaves it in the
+    first one where it covers no drawn data and no other text.
+
+    Arguments:
+        ax: [Axes]
+        places: [list] (x, y, horizontal alignment, vertical alignment), in the coordinates of the transform given.
+        text: [str]
+
+    Keyword arguments: those of ax.text, and bars: [bool] Whether the bars count as data (not for their labels; True
+        by default).
+
+    Return:
+        [Text]
+
+    """
+
+    bars = kwargs.pop('bars', True)
+    x, y, ha, va = places[0]
+    artist = ax.text(x, y, text, ha=ha, va=va, **kwargs)
+    artist.places, artist.bars = list(places), bars
+
+    return artist
+
+
+def keepTextsOffData(fig):
+    """ Move every text made with movableText that covers drawn data (lines, markers, bars) or another text to the
+    first of its places where it does not; if there is none, to the place where it covers the least. Call it on the
+    finished figure, before keepLegendsOffData (the legends keep off the texts).
+
+    Return:
+        [list] (axes index, text) of every text moved from its first place.
+
+    """
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    moved = []
+
+    for k, ax in enumerate(fig.axes):
+        for text in ax.texts:
+            if (not hasattr(text, 'places')) or (not text.get_visible()):
+                continue
+
+            covered = []
+            for x, y, ha, va in text.places:
+                text.set_position((x, y))
+                text.set_ha(ha)
+                text.set_va(va)
+                covered.append(_legendOverlap(fig, text, renderer, clearance=0.0, bars=text.bars))
+                if covered[-1] == 0:
+                    break
+
+            best = int(np.argmin(covered))
+            x, y, ha, va = text.places[best]
+            text.set_position((x, y))
+            text.set_ha(ha)
+            text.set_va(va)
+            if best > 0:
+                moved.append((k, text.get_text()))
+
+    return moved
 
 
 def keepLegendsOffData(fig, verbose=True):
@@ -1571,7 +1645,7 @@ def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, p
 
     import matplotlib.pyplot as plt
 
-    mag_lims = np.arange(-9, 4.01, 0.25)
+    mag_lims = limitingMagnitudes(mag_beg, mag_end)
 
     fig, ax = plt.subplots(figsize=(7, 6))
 

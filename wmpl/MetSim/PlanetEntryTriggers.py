@@ -48,7 +48,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 import wmpl.MetSim.MetSimErosion as MetSimErosion
-from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed, coverLimits, visibleHeights
+from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed, coverLimits, visibleHeights, \
+    movableText
 
 # Triggers compared
 TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area')
@@ -155,19 +156,25 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     ax.scatter([e.fragmentation_height/1000 if e.done else np.nan for e in entries_e], y, color=COLOR_EARTH, s=36,
         zorder=3, label='Earth')
     offsets = np.linspace(-0.27, 0.27, len(TRIGGERS))
+    not_reached = np.zeros((len(TRIGGERS), n_entries), dtype=bool)
     for k, trigger in enumerate(TRIGGERS):
         entries_p = runs[trigger]['nominal'].const.fragmentation_entries
         hts = np.array([e.fragmentation_height/1000 if e.done else np.nan for e in entries_p])
         ax.scatter(hts, y + offsets[k], color=COLOR_PLANET, marker=TRIGGER_STYLES[trigger]['marker'], s=30,
             facecolor='white' if k%2 else COLOR_PLANET, linewidth=1.2, zorder=3,
             label='{:s}: {:s}'.format(planet, TRIGGER_LABELS[trigger].lower()))
-        for j in np.where(~np.isfinite(hts))[0]:
-            ax.text(bottom + 1.0, y[j] + offsets[k], 'not reached', fontsize=7, va='center', color=COLOR_OBS)
+        not_reached[k] = ~np.isfinite(hts)
     ax.axvspan(study.terrain['band_m'][0]/1000, study.terrain['band_m'][1]/1000, color=COLOR_MUTED, alpha=0.15,
         linewidth=0)
     ax.axvline(0, color=COLOR_OBS, linewidth=1.0)
+    for j in range(n_entries):
+        rows = [0.0] if np.all(not_reached[:, j]) else offsets[not_reached[:, j]]
+        for dy in rows:
+            movableText(ax, [(0.6, y[j] + dy, 'left', 'center'), (bottom + 1.0, y[j] + dy, 'left', 'center')],
+                'not reached', fontsize=7, color=COLOR_OBS)
     ax.set_yticks(y)
     ax.set_yticklabels(['{:d} {:s}'.format(i, e.frag_type) for i, e in enumerate(entries_e)])
+    ax.set_ylim(*coverLimits(ax.get_ylim(), [-0.5, n_entries - 0.5]))
     ax.invert_yaxis()
     ax.set_xlim(*coverLimits((bottom, 70), [top_event], margin=3))
     ax.set_xlabel('Height of the fragmentation event (km)')

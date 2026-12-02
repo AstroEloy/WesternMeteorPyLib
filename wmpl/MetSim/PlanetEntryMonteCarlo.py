@@ -1163,7 +1163,10 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
         # The heights where the Earth or nominal deposition is above 1% of its largest value
         tops = [np.max(_centers(dep['dep_bottom_m'], len(dep[key]))[dep[key] > 0.01*np.nanmax(dep[key])], initial=0)
             for dep in (nom, earth)]
-        ax.set_ylim(*coverLimits((-5, 110), [max(tops)], margin=5))
+        # Down to the lowest ground, if the median or the nominal run still deposit there
+        bottoms = [np.min(ht[np.nan_to_num(dep) > 0.01*np.nanmax(dep)], initial=0)
+            for ht, dep in ((ht_mc, p50), (_centers(nom['dep_bottom_m'], len(nom[key])), nom[key]))]
+        ax.set_ylim(*coverLimits(coverLimits((-5, 110), [max(tops)], margin=5), [min(bottoms)], margin=0.5))
         ax.set_xlim(lo, None)
         ax.set_xlabel(xlabel)
         if col == 0:

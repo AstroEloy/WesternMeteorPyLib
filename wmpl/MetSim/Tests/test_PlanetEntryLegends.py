@@ -1,4 +1,5 @@
-""" Tests of PlanetEntry.keepLegendsOffData: no legend of the study figures covers the drawn data. """
+""" Tests of PlanetEntry.keepLegendsOffData and keepTextsOffData: no legend or movable text of the study figures covers
+the drawn data; and of the limits of the figures of the begin and end heights. """
 
 from __future__ import print_function, division, absolute_import
 
@@ -8,7 +9,8 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from wmpl.MetSim.PlanetEntry import keepLegendsOffData, _legendOverlap
+from wmpl.MetSim.PlanetEntry import keepLegendsOffData, keepTextsOffData, movableText, limitingMagnitudes, \
+    _legendOverlap
 
 
 def _overlap(fig, legend):
@@ -149,6 +151,84 @@ def test_shaded_bands_do_not_count():
 
 
 
+PLACES = [(0.02, 0.95, 'left', 'top'), (0.02, 0.05, 'left', 'bottom'), (0.98, 0.05, 'right', 'bottom')]
+
+
+def test_a_covering_text_goes_to_its_first_free_place():
+    """ A movable text over a curve goes to the first of its places which covers neither a curve nor another text; one
+    that covers nothing stays in its first place. """
+
+    fig, ax = plt.subplots(figsize=(5, 4))
+    x = np.linspace(0, 10, 200)
+    ax.plot(x, 10 - x, label='falling line')
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    text = movableText(ax, PLACES, 'a list', transform=ax.transAxes)
+    fig.tight_layout()
+
+    assert _overlap(fig, text) > 0
+    assert keepTextsOffData(fig) == [(0, 'a list')]
+    assert text.get_position() == (0.02, 0.05) and text.get_ha() == 'left' and text.get_va() == 'bottom'
+    assert _overlap(fig, text) == 0
+
+    # Another text in that place too: the next place is under the end of the line, so the list stays where it covers
+    #   the least
+    ax.text(0.02, 0.05, 'fixed text', transform=ax.transAxes, ha='left', va='bottom')
+    free = movableText(ax, [(0.6, 0.8, 'left', 'top'), (0.02, 0.95, 'left', 'top')], 'free', transform=ax.transAxes)
+    assert (0, 'free') not in keepTextsOffData(fig)
+    assert free.get_position() == (0.6, 0.8)
+    assert text.get_position() == (0.02, 0.05) and _overlap(fig, text) == 1
+    plt.close(fig)
+
+
+def test_the_label_of_a_bar_leaves_a_line_not_its_bar():
+    """ A label in a bar (bars=False) moves off a reference line inside the bar, and not off the bar; with bars=True it
+    leaves the bar. """
+
+    for bars in (False, True):
+        fig, ax = plt.subplots(figsize=(5, 2))
+        ax.barh(0, 60, left=0)
+        ax.axvline(30, color='k')
+        ax.set_xlim(0, 100)
+        ax.set_ylim(-1, 1)
+        label = movableText(ax, [(30, 0, 'center', 'center'), (24, 0, 'center', 'center'), (80, 0, 'center', 'center')],
+            '60', bars=bars)
+        fig.tight_layout()
+        assert keepTextsOffData(fig) == [(0, '60')]
+        assert label.get_position() == ((80, 0) if bars else (24, 0))
+        plt.close(fig)
+
+
+def test_legends_keep_off_the_moved_texts():
+    """ A legend in the place where a text went is moved away from it. """
+
+    fig, ax = plt.subplots(figsize=(5, 4))
+    x = np.linspace(0, 10, 200)
+    ax.plot(x, 10 - x, label='falling line')
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    text = movableText(ax, PLACES, 'a list', transform=ax.transAxes)
+    legend = ax.legend(loc='lower left')
+    fig.tight_layout()
+
+    keepTextsOffData(fig)
+    assert len(keepLegendsOffData(fig, verbose=False)) == 1
+    assert _overlap(fig, legend) == 0 and _overlap(fig, text) == 0
+    assert text.get_position() == (0.02, 0.05)
+    plt.close(fig)
+
+
+def test_limiting_magnitudes_cover_the_thresholds():
+    """ The limiting magnitudes go from -9 to 4 every 0.25, farther only if a threshold is beyond them. """
+
+    assert np.array_equal(limitingMagnitudes(0.1, -8.0), np.arange(-9, 4.01, 0.25))
+
+    mags = limitingMagnitudes(-5.2, -12.3)
+    assert mags[0] == -13.0 and mags[-1] == 4.0 and np.allclose(np.diff(mags), 0.25)
+    mags = limitingMagnitudes(5.1, 1.0)
+    assert mags[0] == -9.0 and mags[-1] == 5.75
+
+
 if __name__ == "__main__":
 
     test_a_covering_legend_is_moved_to_a_free_place()
@@ -157,3 +237,7 @@ if __name__ == "__main__":
     test_bars_markers_and_histograms_count_and_full_axes_send_it_out()
     test_texts_band_edges_and_a_margin_count()
     test_shaded_bands_do_not_count()
+    test_a_covering_text_goes_to_its_first_free_place()
+    test_the_label_of_a_bar_leaves_a_line_not_its_bar()
+    test_legends_keep_off_the_moved_texts()
+    test_limiting_magnitudes_cover_the_thresholds()
