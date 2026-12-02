@@ -1371,18 +1371,19 @@ def movableText(ax, places, text, **kwargs):
         places: [list] (x, y, horizontal alignment, vertical alignment), in the coordinates of the transform given.
         text: [str]
 
-    Keyword arguments: those of ax.text, and bars: [bool] Whether the bars count as data (not for their labels; True
-        by default).
+    Keyword arguments: those of ax.text, and
+        bars: [bool] Whether the bars count as data (not for their labels; True by default).
+        clearance: [float] Margin around the text that has to be free too (display pixels, 0 by default).
 
     Return:
         [Text]
 
     """
 
-    bars = kwargs.pop('bars', True)
+    bars, clearance = kwargs.pop('bars', True), kwargs.pop('clearance', 0.0)
     x, y, ha, va = places[0]
     artist = ax.text(x, y, text, ha=ha, va=va, **kwargs)
-    artist.places, artist.bars = list(places), bars
+    artist.places, artist.bars, artist.clearance = list(places), bars, clearance
 
     return artist
 
@@ -1411,7 +1412,7 @@ def keepTextsOffData(fig):
                 text.set_position((x, y))
                 text.set_ha(ha)
                 text.set_va(va)
-                covered.append(_legendOverlap(fig, text, renderer, clearance=0.0, bars=text.bars))
+                covered.append(_legendOverlap(fig, text, renderer, clearance=text.clearance, bars=text.bars))
                 if covered[-1] == 0:
                     break
 

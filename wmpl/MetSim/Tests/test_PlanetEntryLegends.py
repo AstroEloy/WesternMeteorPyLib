@@ -199,6 +199,21 @@ def test_the_label_of_a_bar_leaves_a_line_not_its_bar():
         plt.close(fig)
 
 
+def test_texts_keep_a_clearance():
+    """ A text beside a line, not over it, stays, or moves away if it has to keep a clearance. """
+
+    for clearance in (0.0, 20.0):
+        fig, ax = plt.subplots(figsize=(5, 4))
+        ax.axvline(5, color='k')
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 10)
+        text = movableText(ax, [(5.1, 5, 'left', 'center'), (8, 5, 'left', 'center')], 'a', clearance=clearance)
+        fig.tight_layout()
+        assert len(keepTextsOffData(fig)) == (0 if clearance == 0 else 1)
+        assert text.get_position() == ((5.1, 5) if clearance == 0 else (8, 5))
+        plt.close(fig)
+
+
 def test_legends_keep_off_the_moved_texts():
     """ A legend in the place where a text went is moved away from it. """
 
@@ -239,5 +254,6 @@ if __name__ == "__main__":
     test_shaded_bands_do_not_count()
     test_a_covering_text_goes_to_its_first_free_place()
     test_the_label_of_a_bar_leaves_a_line_not_its_bar()
+    test_texts_keep_a_clearance()
     test_legends_keep_off_the_moved_texts()
     test_limiting_magnitudes_cover_the_thresholds()

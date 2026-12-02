@@ -14,7 +14,7 @@ from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displa
     groundAlong, arrivalPosition, deflectedStart, deflectionResponse, darkPosition, mergeCraters, \
     clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, darkResponses, \
     assembleClusters, pieceDeflections, grainSeparations, casesDigest, darkFlightsToRun, runBlocks, joinBlocks, \
-    WIND_FREE_ABOVE, FLIGHTS_SOURCE
+    runsWithPieces, WIND_FREE_ABOVE, FLIGHTS_SOURCE
 from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
@@ -605,6 +605,15 @@ def _grainRun(events=(), parent_main=True, parent_cid=-1, parent_serial=-1, n_gr
     return p, dark_res, levels
 
 
+def test_runs_without_pieces():
+    """ The runs without any piece at any ground elevation, neither ablating nor dark, are told from the others. """
+
+    data = {'n_pieces_arrive': np.array([[0, 0, 0], [0, 0, 1], [0, 0, 0], [2, 0, 0]]),
+        'n_pieces_dark': np.array([[0, 0, 0], [0, 0, 0], [3, 0, 0], [0, 1, 0]])}
+    assert runsWithPieces(data, np.arange(4)).tolist() == [False, True, True, True]
+    assert runsWithPieces(data, np.array([2, 0])).tolist() == [True, False]
+
+
 def test_runs_in_blocks():
     """ The blocks of runs are consecutive, take all the runs, and have at most the given number of dark pieces, unless
     a run alone has more; one block if all the pieces fit. """
@@ -1009,6 +1018,7 @@ if __name__ == "__main__":
     test_dark_shift_between_the_two_hand_overs()
     test_craters_need_a_position()
     test_assembly_in_several_processes()
+    test_runs_without_pieces()
     test_runs_in_blocks()
     test_grain_separation_follows_collins_equation_9()
     test_grain_takes_the_deflection_of_its_parent_until_its_release()

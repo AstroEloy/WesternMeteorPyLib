@@ -220,7 +220,8 @@ def gammaAt(const, time):
 
 
 def runPieces(task):
-    """ Rerun one Monte Carlo run and return its pieces (see the module description). """
+    """ Rerun one Monte Carlo run and return its pieces (see the module description). A run without pieces (its task
+    has 'pieces' False, see rerunPieces) is not run. """
 
     study = _WORKER['study']
     levels = _WORKER['levels']
@@ -228,18 +229,22 @@ def runPieces(task):
     const = taskConstants(study, task, _WORKER['atm_ht'], levels, trigger=_WORKER['trigger'])
     const.deposition_bin = None
 
-    with np.errstate(all='ignore'):
-        results = runSim(const)
-    rc = results.const
-
-    out = levelOutcomes(rc, levels)
+    if task.get('pieces', True):
+        with np.errstate(all='ignore'):
+            results = runSim(const)
+        rc = results.const
+        out, events = levelOutcomes(rc, levels), entryEvents(results)
+        crossings, terminated = rc.height_crossings, rc.terminated_fragments
+    else:
+        rc, events, crossings, terminated = const, [], [], []
+        out = {key: np.zeros(len(levels), dtype=np.int32) for key in ('n_pieces_arrive', 'n_pieces_dark')}
     level_index = {float(lev): k for k, lev in enumerate(levels)}
 
     def _cid(rec):
         return -1 if rec.get('complex_id') is None else int(rec['complex_id'])
 
-    arrive = [rec for rec in rc.height_crossings if rec['mass'] >= MIN_PIECE_MASS]
-    dark = [rec for rec in rc.terminated_fragments if (rec['reason'] == 'v_kill') and (rec['mass'] >= MIN_PIECE_MASS)]
+    arrive = [rec for rec in crossings if rec['mass'] >= MIN_PIECE_MASS]
+    dark = [rec for rec in terminated if (rec['reason'] == 'v_kill') and (rec['mass'] >= MIN_PIECE_MASS)]
 
     # Where every grain group was released (MetSim's birth of the grains), with the air density there (once per
     #   group, which is recorded at every level it crosses)
@@ -257,7 +262,7 @@ def runPieces(task):
             'birth_rho': np.array([b.get('rho', np.nan) for b in births], dtype=np.float64),
             'birth_air_density': np.array([air_density.get(rec['id'], np.nan) if b else np.nan
                 for rec, b in zip(recs, births)], dtype=np.float64),
-            'birth_parent_main': np.array([bool(b.get('parent_main', False)) for b in births]),
+            'birth_parent_main': np.array([bool(b.get('parent_main', False)) for b in births], dtype=bool),
             'birth_parent_cid': np.array([-1 if b.get('parent_complex_id') is None else int(b['parent_complex_id'])
                 for b in births], dtype=np.int16),
             'birth_parent_serial': np.array([-1 if b.get('parent_serial') is None else int(b['parent_serial'])
@@ -270,14 +275,14 @@ def runPieces(task):
         'index': task['index'],
         'n_pieces_arrive': out['n_pieces_arrive'],
         'n_pieces_dark': out['n_pieces_dark'],
-        'events': entryEvents(results),
+        'events': events,
         'line': (float(rc.h_init), float(rc.zenith_angle), float(rc.r_earth)),
         'rho': float(rc.rho), 'shape_factor': float(rc.shape_factor),
         'arrive': {
             'level': np.array([level_index[float(rec['height'])] for rec in arrive], dtype=np.int16),
             'cid': np.array([_cid(rec) for rec in arrive], dtype=np.int16),
-            'main': np.array([bool(rec['main']) for rec in arrive]),
-            'grain': np.array([bool(rec['grain']) for rec in arrive]),
+            'main': np.array([bool(rec['main']) for rec in arrive], dtype=bool),
+            'grain': np.array([bool(rec['grain']) for rec in arrive], dtype=bool),
             'n_grains': np.array([int(rec['n_grains']) for rec in arrive], dtype=np.int32),
             'mass': np.array([rec['mass'] for rec in arrive], dtype=np.float64),
             'velocity': np.array([rec['velocity'] for rec in arrive], dtype=np.float64),
@@ -287,8 +292,8 @@ def runPieces(task):
             },
         'dark': {
             'cid': np.array([_cid(rec) for rec in dark], dtype=np.int16),
-            'main': np.array([bool(rec['main']) for rec in dark]),
-            'grain': np.array([bool(rec['grain']) for rec in dark]),
+            'main': np.array([bool(rec['main']) for rec in dark], dtype=bool),
+            'grain': np.array([bool(rec['grain']) for rec in dark], dtype=bool),
             'n_grains': np.array([int(rec['n_grains']) for rec in dark], dtype=np.int32),
             'mass': np.array([rec['mass'] for rec in dark], dtype=np.float64),
             'velocity': np.array([rec['velocity'] for rec in dark], dtype=np.float64),
@@ -303,16 +308,26 @@ def runPieces(task):
         }
 
 
+def runsWithPieces(data, runs):
+    """ Which of the runs of a Monte Carlo have a piece of at least MIN_PIECE_MASS, arriving ablating or in its dark
+    flight, at some ground elevation. """
+
+    return np.any(data['n_pieces_arrive'][runs] > 0, axis=1) | np.any(data['n_pieces_dark'][runs] > 0, axis=1)
+
+
 def rerunPieces(study, data, inputs, log_rho, atm_ht, n_workers=3, runs=None):
     """ Rerun the runs of a Monte Carlo (all, or the given indices) in parallel and return their pieces, checking
-    that the numbers of pieces at every ground elevation are those of the saved Monte Carlo. """
+    that the numbers of pieces at every ground elevation are those of the saved Monte Carlo. The runs without any
+    piece (those that leave the atmosphere; the slowest ones for a fit with many grains, as they cross the upper
+    atmosphere for minutes) are not run again. """
 
     levels = data['levels_m']
     trigger = str(data.get('trigger', 'dyn_pressure'))
     runs = np.arange(len(data['ls'])) if runs is None else np.asarray(runs)
 
     tasks = [{'index': int(i), 'h_init': inputs['h_init_km'][i]*1000, 'v_init': inputs['v_init_kms'][i]*1000,
-        'zenith': math.radians(inputs['zenith_deg'][i]), 'log_rho': log_rho[i]} for i in runs]
+        'zenith': math.radians(inputs['zenith_deg'][i]), 'log_rho': log_rho[i], 'pieces': bool(has)}
+        for i, has in zip(runs, runsWithPieces(data, runs))]
 
     ctx = multiprocessing.get_context('spawn')
     pieces = {}
@@ -1543,7 +1558,7 @@ def makeClusterFigure(results, observed, out_dir, neidhart_csv=None):
                     # The label in the middle of the bar, or to a side of it if a line of the observed share is there
                     places = [(left + p/2 + dx, row, 'center', 'center') for dx in (0, -4, 4, -8, 8)
                         if abs(dx) <= max(p/2 - 3, 0)]
-                    movableText(ax, places, '{:.0f}'.format(p), fontsize=8, bars=False)
+                    movableText(ax, places, '{:.0f}'.format(p), fontsize=8, bars=False, clearance=4.0)
                 left += p
             bar_labels.append('{:s}\ncraters >= {:g} m\n(no crater: {:.0f}%)'.format(label, md,
                 100*c['none']['p']))
