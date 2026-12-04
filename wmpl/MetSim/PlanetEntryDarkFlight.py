@@ -50,6 +50,7 @@ import sys
 import numpy as np
 
 from wmpl.MetSim.PlanetEntry import setupStudy, loadAtmosphereTable
+from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, loadAtmosphereSources, MarsAtmosphereModel, \
     sampleInputs, terrainLevels, OUTCOMES, weightedQuantiles
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MARS_REGOLITH, MIN_CRATER_SPEED
@@ -451,6 +452,7 @@ if __name__ == "__main__":
         "Monte Carlo.")
     arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
     arg_parser.add_argument('--mc', action='append', required=True,
         help="'label|directory' of a Monte Carlo (repeat), with mc_climatology.npz and atmosphere_sources.json.")
     arg_parser.add_argument('--odf-python', required=True, help="Python of the OpenDarkflight environment.")
@@ -463,7 +465,7 @@ if __name__ == "__main__":
     arg_parser.add_argument('--out', required=True, help="Output directory.")
     args = arg_parser.parse_args()
 
-    study = setupStudy(args.json_path, args.pickle)
+    study = setupStudy(args.json_path, args.pickle, ht_beg=htBeg(args.ht_beg))
     modes = args.mode or ['k_matched']
 
     names = {'dyn_pressure': 'Dynamic pressure', 'energy_per_mass': 'Received energy',

@@ -70,6 +70,7 @@ import numpy as np
 from wmpl.MetSim.PlanetEntry import PLANETS, MU_SUN, AU, setupStudy, planetConstants, buildPlanetConstants, runSim, \
     runSummary, entrySpeed, loadAtmosphereTable, extendAtmosphereDown, heightForDensity, TRIGGERS
 from wmpl.MetSim.PlanetEntry import coverLimits
+from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 
 
@@ -778,9 +779,9 @@ def taskConstants(study, task, atm_ht, levels, trigger='dyn_pressure'):
     return const
 
 
-def _initWorker(json_path, pickle_path, atm_ht, levels, dep_bottom, dep_n, trigger):
+def _initWorker(json_path, pickle_path, atm_ht, levels, dep_bottom, dep_n, trigger, ht_beg=None):
     warnings.filterwarnings('ignore')
-    _WORKER['study'] = setupStudy(json_path, pickle_path)
+    _WORKER['study'] = setupStudy(json_path, pickle_path, ht_beg=ht_beg)
     _WORKER['atm_ht'] = atm_ht
     _WORKER['levels'] = levels
     _WORKER['dep_grid'] = (dep_bottom, dep_n)
@@ -907,7 +908,8 @@ def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, l
     outputs = [None]*n
     t0 = time.time()
     with ctx.Pool(n_workers, initializer=_initWorker,
-        initargs=(study.json_path, study.pickle_path, atm_model.ht, levels, dep_bottom, dep_n, trigger)) \
+        initargs=(study.json_path, study.pickle_path, atm_model.ht, levels, dep_bottom, dep_n, trigger,
+        study.ht_beg)) \
         as pool_exec:
 
         for k, out in enumerate(pool_exec.imap_unordered(_runTask, tasks, chunksize=2)):
@@ -1526,7 +1528,7 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     fig, axes = plt.subplots(1, 4, figsize=(15, 3.4))
 
     specs = [
-        ('begin_ht_km', 'Begin height (km)', np.arange(60, 130.1, 1.5), study.traj.rbeg_ele/1000),
+        ('begin_ht_km', 'Begin height (km)', np.arange(60, 130.1, 1.5), study.ht_beg/1000),
         ('peak_abs_mag', 'Peak absolute magnitude', np.arange(-13, -2.9, 0.2), summ_e['peak_abs_mag']),
         ('peak_ht_km', 'Height of the peak (km)', np.arange(0, 100.1, 2), summ_e['peak_ht_km']),
         ]
@@ -1612,6 +1614,7 @@ if __name__ == "__main__":
     arg_parser = argparse.ArgumentParser(description="Monte Carlo of the entry of a fitted fireball into Mars.")
     arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
     arg_parser.add_argument('--season', action='append', default=[],
         help="'Ls|path|to_areoid': profile of a season at the local time --season-local-time (repeat).")
     arg_parser.add_argument('--local-time', action='append', default=[],
@@ -1636,7 +1639,7 @@ if __name__ == "__main__":
 
     warnings.filterwarnings('ignore')
 
-    study = setupStudy(args.json_path, args.pickle)
+    study = setupStudy(args.json_path, args.pickle, ht_beg=htBeg(args.ht_beg))
 
     # Nominal run, for the reference lines
     with np.errstate(all='ignore'):

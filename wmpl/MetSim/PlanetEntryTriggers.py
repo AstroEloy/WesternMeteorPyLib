@@ -50,6 +50,7 @@ import matplotlib.pyplot as plt
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed, coverLimits, visibleHeights, \
     movableText
+from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 
 # Triggers compared
 TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area')
@@ -455,6 +456,7 @@ if __name__ == "__main__":
     arg_parser = argparse.ArgumentParser(description="Sensitivity of a planet entry to the fragmentation trigger.")
     arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
     arg_parser.add_argument('--out', required=True, help="Directory of the figures and tables.")
     arg_parser.add_argument('--table10-only', action='store_true',
         help="Only make table 10 (Earth against the planet for each trigger).")
@@ -462,7 +464,7 @@ if __name__ == "__main__":
 
     warnings.filterwarnings('ignore')
 
-    study = setupStudy(args.json_path, args.pickle)
+    study = setupStudy(args.json_path, args.pickle, ht_beg=htBeg(args.ht_beg))
     if not args.table10_only:
         for row in makeTriggerFigures(study, args.out):
             print(row)

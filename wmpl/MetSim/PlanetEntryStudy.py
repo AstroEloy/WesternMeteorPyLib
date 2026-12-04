@@ -32,7 +32,8 @@ Usage example:
         --lc golden_light_curve.csv --out studies/golden_mars \\
         --odf-python /opt/miniconda3/envs/opendf/bin/python --odf-path ../OpenDarkflight --workers 3 --nproc 3
 
-    (--dry-run prints the commands; --steps nominal,figures runs only those steps)
+    (--dry-run prints the commands; --steps nominal,figures runs only those steps; --ht-beg 74.9 calibrates the
+    begin magnitude threshold at that observed height instead of the begin of the trajectory)
 
 """
 
@@ -177,7 +178,7 @@ def _mcArgs(inputs):
 
 
 def stepCommands(fit, pickle, out, inputs, lc=None, n=4000, n_storm=1500, workers=3, nproc=3, odf_python=None,
-    odf_path=None, python=None):
+    odf_path=None, python=None, ht_beg=None):
     """ The command of every step (see the module description), all paths absolute.
 
     Arguments:
@@ -193,6 +194,8 @@ def stepCommands(fit, pickle, out, inputs, lc=None, n=4000, n_storm=1500, worker
         odf_python, odf_path: [str] Python of the OpenDarkflight environment and the directory of its opendf package
             (planets branch), for the dark flight and the clusters.
         python: [str] Python of the other steps (this one by default).
+        ht_beg: [float] Observed begin height (km) of the begin magnitude threshold, the begin of the trajectory
+            if None (PlanetEntry.setupStudy).
 
     Return:
         [dict] step -> command (list of arguments).
@@ -201,7 +204,7 @@ def stepCommands(fit, pickle, out, inputs, lc=None, n=4000, n_storm=1500, worker
 
     python = python or sys.executable
     fit, pickle, out = os.path.abspath(fit), os.path.abspath(pickle), os.path.abspath(out)
-    base = [fit, '--pickle', pickle]
+    base = [fit, '--pickle', pickle] + ([] if ht_beg is None else ['--ht-beg', repr(float(ht_beg))])
     lc_args = ['--lc', os.path.abspath(lc)] if lc else []
     figures = os.path.join(out, 'figures')
 
@@ -302,7 +305,7 @@ def subprocessRunner(niceness=10):
 
 
 def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, workers=3, nproc=3, odf_python=None,
-    odf_path=None, niceness=10, dry_run=False, runner=None):
+    odf_path=None, niceness=10, dry_run=False, runner=None, ht_beg=None):
     """ Run the steps of the study (see the module description).
 
     Keyword arguments:
@@ -310,6 +313,7 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
         niceness: [int] Niceness of the step processes (the machine may be shared).
         dry_run: [bool] Only print the commands.
         runner: [callable] runner(command, log_path, env) -> exit status; subprocess by default (for tests).
+        ht_beg: [float] Observed begin height (km) of the begin magnitude threshold (stepCommands).
 
     Return:
         [dict] The manifest (also written to <out>/study_manifest.json unless dry_run).
@@ -320,7 +324,7 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
     inputs = marsInputs()
     out = os.path.abspath(out)
     commands = stepCommands(fit, pickle, out, inputs, lc=lc, n=n, n_storm=n_storm, workers=workers, nproc=nproc,
-        odf_python=odf_python, odf_path=odf_path)
+        odf_python=odf_python, odf_path=odf_path, ht_beg=ht_beg)
 
     manifest = {
         'created': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -329,7 +333,7 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
         'mars_inputs': inputs,
         'code': codeVersion(),
         'settings': {'n': n, 'n_storm': n_storm, 'workers': workers, 'nproc': nproc, 'odf_python': odf_python,
-            'odf_path': odf_path, 'niceness': niceness},
+            'odf_path': odf_path, 'niceness': niceness, 'ht_beg_km': ht_beg},
         'steps': {},
         }
 
@@ -386,11 +390,14 @@ if __name__ == "__main__":
         help="Directory of the opendf package of the planets branch (or ODF_PATH).")
     arg_parser.add_argument('--nice', type=int, default=10, help="Niceness of the step processes.")
     arg_parser.add_argument('--dry-run', action='store_true', help="Only print the commands.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help="Observed begin height (km) on which the "
+        "begin magnitude threshold is calibrated, when it is not the begin of the trajectory (e.g. the meteor entered "
+        "the field of view of the camera there and a light curve starts higher). Passed to every step.")
     args = arg_parser.parse_args()
 
     manifest = runStudy(args.json_path, args.pickle, args.out, lc=args.lc, steps=args.steps, n=args.n,
         n_storm=args.n_storm, workers=args.workers, nproc=args.nproc, odf_python=args.odf_python,
-        odf_path=args.odf_path, niceness=args.nice, dry_run=args.dry_run)
+        odf_path=args.odf_path, niceness=args.nice, dry_run=args.dry_run, ht_beg=args.ht_beg)
 
     failed = [s for s, info in manifest['steps'].items() if info['exit_status'] != 0]
     sys.exit(1 if failed else 0)

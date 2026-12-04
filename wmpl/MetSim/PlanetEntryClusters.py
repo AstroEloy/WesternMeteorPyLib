@@ -121,6 +121,7 @@ installPyximport()
 from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
 from wmpl.MetSim.MetSimErosion import atmDensity
 from wmpl.MetSim.PlanetEntry import setupStudy, runSim, loadAtmosphereTable, movableText
+from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, loadAtmosphereSources, sampleInputs, taskConstants, \
     levelOutcomes, crossedLevel, weightedQuantiles, MIN_PIECE_MASS
 from wmpl.MetSim.PlanetEntryDarkFlight import rebuildAtmosphere, nominalTemperature, runOpenDarkflight, DARK_TOP, \
@@ -168,9 +169,9 @@ ODF_RADIUS = 3396190.0
 
 _WORKER = {}
 
-def _initWorker(json_path, pickle_path, atm_ht, levels, trigger):
+def _initWorker(json_path, pickle_path, atm_ht, levels, trigger, ht_beg=None):
     warnings.filterwarnings('ignore')
-    _WORKER['study'] = setupStudy(json_path, pickle_path)
+    _WORKER['study'] = setupStudy(json_path, pickle_path, ht_beg=ht_beg)
     _WORKER['atm_ht'] = atm_ht
     _WORKER['levels'] = levels
     _WORKER['trigger'] = trigger
@@ -365,7 +366,7 @@ def rerunPieces(study, data, inputs, log_rho, atm_ht, n_workers=3, runs=None):
     pieces = {}
     t0 = time.time()
     with ctx.Pool(n_workers, initializer=_initWorker, initargs=(study.json_path, study.pickle_path, atm_ht, levels,
-            trigger)) as pool:
+            trigger, study.ht_beg)) as pool:
         for k, out in enumerate(pool.imap_unordered(runPieces, tasks, chunksize=2)):
             pieces[out['index']] = out
             if (k + 1)%200 == 0 or (k + 1) == len(tasks):
@@ -1943,6 +1944,7 @@ if __name__ == "__main__":
     arg_parser = argparse.ArgumentParser(description="Crater clusters of a Mars entry Monte Carlo.")
     arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
     arg_parser.add_argument('--mc', action='append', required=True,
         help="'label|directory' of a Monte Carlo (repeat), with mc_climatology.npz and atmosphere_sources.json.")
     arg_parser.add_argument('--winds', required=True, help="Directory of the MCD wind profiles.")
@@ -1958,7 +1960,7 @@ if __name__ == "__main__":
     arg_parser.add_argument('--out', required=True, help="Output directory.")
     args = arg_parser.parse_args()
 
-    study = setupStudy(args.json_path, args.pickle)
+    study = setupStudy(args.json_path, args.pickle, ht_beg=htBeg(args.ht_beg))
     names = {'dyn_pressure': 'Dynamic pressure', 'energy_per_mass': 'Received energy',
         'energy_per_area': 'Received energy per area'}
 

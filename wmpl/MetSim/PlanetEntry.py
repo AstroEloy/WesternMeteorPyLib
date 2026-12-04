@@ -1497,10 +1497,10 @@ def keepLegendsOffData(fig, verbose=True):
     return moved
 
 
-def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_beg, mag_end, traj, planet_name,
+def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_beg, mag_end, obs_heights, planet_name,
     file_path):
     """ Absolute magnitude vs height: Earth observations and simulation, planet simulation (nominal and speed
-    envelope), and the begin/end thresholds. """
+    envelope), and the begin/end thresholds (obs_heights: the observed begin and end heights in m). """
 
     import matplotlib
     import matplotlib.pyplot as plt
@@ -1538,7 +1538,7 @@ def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_be
     ax.text(mag_end, 1.01, 'end', color=COLOR_OBS, fontsize=8, ha='center', va='bottom', transform=trans)
 
     # Observed Earth begin and end
-    ax.scatter([mag_beg, mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=40,
+    ax.scatter([mag_beg, mag_end], [obs_heights[0]/1000, obs_heights[1]/1000], marker='x', s=40,
         color=COLOR_EARTH, zorder=6, label='Earth, observed begin/end')
 
     runs = [results_earth, results_planet] + [res for _, res in envelope_runs]
@@ -1649,8 +1649,9 @@ def plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, fil
     plt.close(fig)
 
 
-def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, planet_name, file_path):
-    """ Begin and end heights as a function of the absolute limiting magnitude, for Earth and the planet. """
+def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, obs_heights, planet_name, file_path):
+    """ Begin and end heights as a function of the absolute limiting magnitude, for Earth and the planet
+    (obs_heights: the observed begin and end heights in m). """
 
     import matplotlib.pyplot as plt
 
@@ -1668,8 +1669,8 @@ def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, p
         ax.plot(mag_lims, beg, color=color, linewidth=1.8, label='{:s}, begin'.format(name))
         ax.plot(mag_lims, end, color=color, linewidth=1.8, linestyle='--', label='{:s}, end'.format(name))
 
-    ax.scatter([mag_beg, mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=40, color=COLOR_EARTH,
-        zorder=5, label='Earth, observed begin/end')
+    ax.scatter([mag_beg, mag_end], [obs_heights[0]/1000, obs_heights[1]/1000], marker='x', s=40,
+        color=COLOR_EARTH, zorder=5, label='Earth, observed begin/end')
     ax.axvline(mag_beg, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
     ax.axvline(mag_end, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
 
@@ -1691,7 +1692,14 @@ def plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, p
 
 
 
-def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv=None, atm_to_areoid=0.0):
+# Help of the --ht-beg option of the study modules
+HT_BEG_HELP = ("Observed begin height (km) on which the begin magnitude threshold is calibrated, when it is not the "
+    "begin of the trajectory: e.g. the meteor entered the field of view of the camera there and a light curve "
+    "starts higher. The begin of the trajectory by default.")
+
+
+def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv=None, atm_to_areoid=0.0,
+    ht_beg=None):
     """ Load the Earth fit and the event data, run and validate the Earth reference, and set up the planet:
     atmosphere, start height, encounter speeds and zenith angle.
 
@@ -1705,6 +1713,9 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
         atm_csv: [str] Atmosphere profile, overrides the planet default.
         atm_to_areoid: [float] Added to the heights of the atmosphere table to get heights above the areoid (m),
             e.g. the ground elevation for a table of heights above the local surface.
+        ht_beg: [float] Observed begin height (m) on which the begin magnitude threshold is calibrated, when it is
+            not the begin of the trajectory (e.g. the meteor entered the field of view of the camera there, and a
+            light curve starts higher). The begin of the trajectory by default.
 
     Return:
         study: [SimpleNamespace] Everything the planet runs and the outputs need (see the end of the function).
@@ -1744,8 +1755,10 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
     dyn_check = [abs(a/b - 1) for a, b in zip(dyn_json, dyn_run) if (a is not None) and (b is not None)]
 
     # Absolute magnitude thresholds calibrated on the observed begin and end heights
-    mag_beg = magnitudeAtHeight(results_earth, traj.rbeg_ele)
-    mag_end = magnitudeAtHeight(results_earth, traj.rend_ele)
+    ht_beg = traj.rbeg_ele if ht_beg is None else float(ht_beg)
+    ht_end = traj.rend_ele
+    mag_beg = magnitudeAtHeight(results_earth, ht_beg)
+    mag_end = magnitudeAtHeight(results_earth, ht_end)
 
     validation = {
         'dyn_pressure_json_vs_run_max_rel_diff': max(dyn_check) if dyn_check else None,
@@ -1833,7 +1846,8 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
 
     return SimpleNamespace(json_path=json_path, pickle_path=pickle_path, lc_path=lc_path, base_name=base_name,
         planet=planet, traj=traj, lc_data=lc_data, const_earth=const_earth, results_earth=results_earth,
-        mag_beg=mag_beg, mag_end=mag_end, validation=validation, ht_tab=ht_tab, rho_tab=rho_tab, h_init=h_init,
+        mag_beg=mag_beg, mag_end=mag_end, ht_beg=ht_beg, ht_end=ht_end, validation=validation, ht_tab=ht_tab,
+        rho_tab=rho_tab, h_init=h_init,
         dens_co=dens_co, atm_fit=atm_fit, v_inf_nominal=v_inf_nominal, env=env, zenith_angle=zenith_angle,
         kinematics=kinematics, terrain=terrain)
 
@@ -1875,8 +1889,15 @@ def planetConstants(study, v_inf=None, zenith_angle=None, atm_table=True, trigge
         h_kill=h_kill, record_heights=record_heights, trigger=trigger)
 
 
+def htBeg(ht_beg_km):
+    """ The --ht-beg option of the study modules in m (None if not given). """
+
+    return None if ht_beg_km is None else 1000*ht_beg_km
+
+
+
 def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv=None, output_dir=None,
-    envelope=True, atm_to_areoid=0.0):
+    envelope=True, atm_to_areoid=0.0, ht_beg=None):
     """ Earth run and validation, planet runs (nominal and speed envelope), outputs.
 
     Arguments:
@@ -1891,6 +1912,7 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
         envelope: [bool] Also simulate the slowest and fastest encounter speeds.
         atm_to_areoid: [float] Added to the heights of the atmosphere profile to get heights above the areoid (m),
             e.g. the ground elevation of its location for a profile of heights above the local surface.
+        ht_beg: [float] Observed begin height (m) of the begin magnitude threshold, see setupStudy.
 
     Return:
         summary: [dict]
@@ -1901,7 +1923,7 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
     matplotlib.use('Agg')
 
     study = setupStudy(json_path, pickle_path, lc_path=lc_path, planet_name=planet_name, atm_csv=atm_csv,
-        atm_to_areoid=atm_to_areoid)
+        atm_to_areoid=atm_to_areoid, ht_beg=ht_beg)
 
     if output_dir is None:
         output_dir = os.path.join(os.path.dirname(os.path.abspath(json_path)), planet_name.lower() + '_entry')
@@ -1959,6 +1981,7 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
             'begin_end': 'absolute magnitude thresholds calibrated on the observed Earth begin/end heights',
             'mag_threshold_begin': mag_beg,
             'mag_threshold_end': mag_end,
+            'observed_begin_end_ht_km': [study.ht_beg/1000, study.ht_end/1000],
             'kept_from_earth_fit': {'dt': const_earth.dt, 'P_0m': const_earth.P_0m, 'v_kill': const_earth.v_kill,
                 'm_kill': const_earth.m_kill, 'lum_eff_type': const_earth.lum_eff_type},
             },
@@ -1999,13 +2022,13 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
         saveRunConstants(const_save, output_dir, '{:s}_{:s}_sim_fit_{:s}.json'.format(base_name,
             planet_name.lower(), suffix))
 
-    plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_beg, mag_end, traj, planet_name,
-        prefix + '_lightcurve.png')
+    plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_beg, mag_end,
+        (study.ht_beg, study.ht_end), planet_name, prefix + '_lightcurve.png')
     plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_name,
         prefix + '_dyn_pressure.png')
     plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, prefix + '_speed_mass.png')
-    plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, traj, planet_name,
-        prefix + '_begin_end_vs_limit.png')
+    plotBeginEndVsLimit(results_earth, results_planet, mag_beg, mag_end, (study.ht_beg, study.ht_end),
+        planet_name, prefix + '_begin_end_vs_limit.png')
 
     summary['output_prefix'] = prefix
 
@@ -2129,11 +2152,12 @@ if __name__ == "__main__":
         "the local surface. 0 by default.")
     arg_parser.add_argument('--out', default=None, help="Output directory.")
     arg_parser.add_argument('--no-envelope', action='store_true', help="Skip the speed envelope runs.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
 
     cml_args = arg_parser.parse_args()
 
     summary = runPlanetEntry(cml_args.json, cml_args.pickle, lc_path=cml_args.lc, planet_name=cml_args.planet,
         atm_csv=cml_args.atm, output_dir=cml_args.out, envelope=not cml_args.no_envelope,
-        atm_to_areoid=cml_args.atm_to_areoid)
+        atm_to_areoid=cml_args.atm_to_areoid, ht_beg=htBeg(cml_args.ht_beg))
 
     printSummary(summary)

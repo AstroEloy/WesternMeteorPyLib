@@ -50,6 +50,7 @@ from wmpl.MetSim.PlanetEntry import PLANETS, setupStudy, planetConstants, runSim
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 from wmpl.MetSim.PlanetEntry import keepLegendsOffData, keepTextsOffData, movableText, coverLimits, \
     visibleHeights, pressureHeights, limitingMagnitudes
+from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 
 
 # Colors (validated default palette: blue and red slots), neutral inks for observations and guides
@@ -227,7 +228,7 @@ def figEarthReference(study, out_dir):
 
     _, ht, _, mag = _finiteTrack(res)
     ax_mag.plot(mag, ht/1000, color=COLOR_EARTH, linewidth=1.8, label='MetSim fit (reference)')
-    ax_mag.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
+    ax_mag.scatter([study.mag_beg, study.mag_end], [study.ht_beg/1000, study.ht_end/1000], marker='x', s=45,
         color=COLOR_EARTH, zorder=5, label='Observed begin / end')
     obs_mag = [] if lc is None else [m for site in lc.sites for m in lc.abs_mag_data[site]]
     ax_mag.set_xlim(*coverLimits((2, -11.5), [np.min(mag)] + ([min(obs_mag)] if obs_mag else []), margin=0.5))
@@ -434,7 +435,7 @@ def figLightCurves(study, runs, out_dir):
         ax.axvline(mag_thr, color=COLOR_MUTED, linewidth=0.9, linestyle=':')
         ax.text(mag_thr, 1.01, label, color=COLOR_OBS, fontsize=8, ha='center', va='bottom', transform=trans)
 
-    ax.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
+    ax.scatter([study.mag_beg, study.mag_end], [study.ht_beg/1000, study.ht_end/1000], marker='x', s=45,
         color=COLOR_EARTH, zorder=6, label='Earth, observed begin / end')
 
     _terrainBand(ax, study)
@@ -565,7 +566,7 @@ def figBeginEnd(study, runs, out_dir):
         ax.plot(mag_lims, beg, color=color, linewidth=1.8, label='{:s}, begin'.format(name))
         ax.plot(mag_lims, end, color=color, linewidth=1.8, linestyle='--', label='{:s}, end'.format(name))
 
-    ax.scatter([study.mag_beg, study.mag_end], [traj.rbeg_ele/1000, traj.rend_ele/1000], marker='x', s=45,
+    ax.scatter([study.mag_beg, study.mag_end], [study.ht_beg/1000, study.ht_end/1000], marker='x', s=45,
         color=COLOR_EARTH, zorder=5, label='Earth, observed begin / end')
 
     trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes)
@@ -750,7 +751,7 @@ def atmosphereVariantRows(study, variants):
             vstudy = study
         else:
             vstudy = setupStudy(study.json_path, study.pickle_path, planet_name=study.planet['name'], atm_csv=path,
-                atm_to_areoid=to_areoid)
+                atm_to_areoid=to_areoid, ht_beg=study.ht_beg)
 
         table = (mode != 'poly')
         res = runSim(planetConstants(vstudy, atm_table=table))
@@ -1140,6 +1141,7 @@ if __name__ == "__main__":
 
     arg_parser.add_argument('json', metavar='SIM_FIT_JSON', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle of the event.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
     arg_parser.add_argument('--lc', default=None, help="Light curve CSV used for the fit.")
     arg_parser.add_argument('--planet', default='Mars')
     arg_parser.add_argument('--atm', default=None, help="Atmosphere profile CSV, overrides the planet default.")
@@ -1154,7 +1156,7 @@ if __name__ == "__main__":
     cml_args = arg_parser.parse_args()
 
     study = setupStudy(cml_args.json, cml_args.pickle, lc_path=cml_args.lc, planet_name=cml_args.planet,
-        atm_csv=cml_args.atm)
+        atm_csv=cml_args.atm, ht_beg=htBeg(cml_args.ht_beg))
 
     compare = [loadCompareProfile(spec) for spec in cml_args.compare]
 

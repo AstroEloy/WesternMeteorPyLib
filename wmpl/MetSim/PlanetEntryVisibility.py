@@ -43,6 +43,7 @@ import warnings
 import numpy as np
 
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, buildPlanetConstants, runSim, movableText
+from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 from wmpl.MetSim.PlanetEntryMonteCarlo import MarsAtmosphereModel, loadMonteCarlo, loadAtmosphereSources, \
     terrainLevels
 
@@ -257,9 +258,9 @@ def runVisibility(results, h_init, zenith, radius, k_zeniths, scale_height, prof
 
 _WORKER = {}
 
-def _initWorker(json_path, pickle_path, atm_ht, levels):
+def _initWorker(json_path, pickle_path, atm_ht, levels, ht_beg=None):
     warnings.filterwarnings('ignore')
-    _WORKER['study'] = setupStudy(json_path, pickle_path)
+    _WORKER['study'] = setupStudy(json_path, pickle_path, ht_beg=ht_beg)
     _WORKER['atm_ht'] = atm_ht
     _WORKER['levels'] = levels
 
@@ -310,7 +311,7 @@ def monteCarloAreas(study, mc_dir, n_sub, seed=1, n_workers=None):
     areas = np.zeros((len(idx), len(DUST_TAUS), len(M_LIMS)))
     ctx = multiprocessing.get_context('spawn')
     with ctx.Pool(n_workers, initializer=_initWorker,
-        initargs=(study.json_path, study.pickle_path, atm_model.ht, levels)) as pool:
+        initargs=(study.json_path, study.pickle_path, atm_model.ht, levels, study.ht_beg)) as pool:
         for k, a in pool.imap_unordered(_runTask, tasks, chunksize=2):
             areas[k] = a
 
@@ -505,6 +506,7 @@ if __name__ == "__main__":
         "from orbit.")
     arg_parser.add_argument('json_path', help="MetSim fit (sim_fit JSON).")
     arg_parser.add_argument('--pickle', required=True, help="Trajectory pickle.")
+    arg_parser.add_argument('--ht-beg', type=float, default=None, help=HT_BEG_HELP)
     arg_parser.add_argument('--mc', help="Monte Carlo directory (PlanetEntryMonteCarlo --out).")
     arg_parser.add_argument('--n-sub', type=int, default=300, help="Monte Carlo runs rerun for the areas.")
     arg_parser.add_argument('--workers', type=int, default=None)
@@ -513,7 +515,7 @@ if __name__ == "__main__":
 
     warnings.filterwarnings('ignore')
 
-    study = setupStudy(args.json_path, args.pickle)
+    study = setupStudy(args.json_path, args.pickle, ht_beg=htBeg(args.ht_beg))
     out = makeVisibilityFigure(study, args.figures, mc_dir=args.mc, n_sub=args.n_sub, n_workers=args.workers)
     for row in out['orbit_rows'] + out['ground_rows']:
         print(row)
