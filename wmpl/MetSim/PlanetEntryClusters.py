@@ -179,7 +179,10 @@ def _initWorker(json_path, pickle_path, atm_ht, levels, trigger):
 def entryEvents(results):
     """ The fragmentation entries of a run that made new fragments (F, EF) or released dust (D), in the order in
     which they were performed, with the main fragment's length along the path then (interpolated in time on its
-    track, at the end of the time step of the entry). """
+    track, at the end of the time step of the entry). An entry with a parent (MetSim's FragmentationEntry.parent)
+    is applied to each fragment of the parent: every application is an event, at the place of that fragment, with
+    the fragment it was applied to (parent_cid, parent_serial; -1 for the main fragment) and the serial of the first
+    fragment it made (first_serial; the fragments of all the applications of an entry are numbered in turn). """
 
     const = results.const
     v_rot = getattr(results, 'v_rotation', 0.0) or 0.0
@@ -187,7 +190,28 @@ def entryEvents(results):
 
     events = []
     for entry in const.fragmentation_entries:
-        if entry.done and (entry.frag_type in ('F', 'EF', 'D')):
+
+        # An entry with a parent: every application, to each fragment of the parent
+        if entry.done and (entry.frag_type in ('F', 'EF', 'D')) and (getattr(entry, 'parent', None) is not None):
+            for app in (getattr(entry, 'applications', None) or []):
+                events.append({
+                    'id': int(entry.id),
+                    'type': entry.frag_type,
+                    'number': int(app['number']) if entry.frag_type in ('F', 'EF') else 0,
+                    'time': float(app['time']),
+                    'length': float(app['length']),
+                    'height': float(app['height']),
+                    'height_track': float(app['height']),
+                    'velocity': float(app['velocity']),
+                    'air_density': float(app['density']),
+                    'parent_mass': float(app['parent_mass']),
+                    'mass': float(app['mass']),
+                    'parent_cid': int(app['parent_complex_id']),
+                    'parent_serial': -1 if app['parent_serial'] is None else int(app['parent_serial']),
+                    'first_serial': int(app['first_serial']),
+                    })
+
+        elif entry.done and (entry.frag_type in ('F', 'EF', 'D')):
             t = entry.time + const.dt
             events.append({
                 'id': int(entry.id),
@@ -201,6 +225,9 @@ def entryEvents(results):
                 'air_density': float(entry.density),
                 'parent_mass': float(entry.parent_mass),
                 'mass': float(entry.mass),
+                'parent_cid': -1,
+                'parent_serial': -1,
+                'first_serial': 0,
                 })
 
     return sorted(events, key=lambda ev: ev['time'])
@@ -266,7 +293,7 @@ def runPieces(task):
             'birth_parent_cid': np.array([-1 if b.get('parent_complex_id') is None else int(b['parent_complex_id'])
                 for b in births], dtype=np.int16),
             'birth_parent_serial': np.array([-1 if b.get('parent_serial') is None else int(b['parent_serial'])
-                for b in births], dtype=np.int16),
+                for b in births], dtype=np.int32),
             'birth_parent_mass': np.array([b.get('parent_mass', np.nan) for b in births], dtype=np.float64),
             'birth_parent_rho': np.array([b.get('parent_rho', np.nan) for b in births], dtype=np.float64),
             }
@@ -288,6 +315,8 @@ def runPieces(task):
             'velocity': np.array([rec['velocity'] for rec in arrive], dtype=np.float64),
             'zenith': np.array([rec['zenith_angle_local'] for rec in arrive], dtype=np.float64),
             'length': np.array([rec['length'] for rec in arrive], dtype=np.float64),
+            'serial': np.array([-1 if rec.get('serial') is None else int(rec['serial']) for rec in arrive],
+                dtype=np.int32),
             **_births(arrive),
             },
         'dark': {
@@ -302,7 +331,10 @@ def runPieces(task):
             'length': np.array([rec['length'] for rec in dark], dtype=np.float64),
             'lowest': np.array([np.nan if rec['lowest_height_crossed'] is None else rec['lowest_height_crossed']
                 for rec in dark], dtype=np.float64),
-            'gamma': np.array([gammaAt(rc, rec['time']) for rec in dark], dtype=np.float64),
+            'gamma': np.array([gammaAt(rc, rec['time']) if rec.get('gamma') is None else rec['gamma']
+                for rec in dark], dtype=np.float64),
+            'serial': np.array([-1 if rec.get('serial') is None else int(rec['serial']) for rec in dark],
+                dtype=np.int32),
             **_births(dark),
             },
         }
@@ -364,7 +396,7 @@ def savePieces(path, pieces):
             out[group + '_' + key] = np.concatenate([p[group][key] for p in pieces]) if len(pieces) else []
 
     ev_keys = ('id', 'number', 'time', 'length', 'height', 'height_track', 'velocity', 'air_density', 'parent_mass',
-        'mass')
+        'mass', 'parent_cid', 'parent_serial', 'first_serial')
     counts = np.array([len(p['events']) for p in pieces])
     out['event_offset'] = np.r_[0, np.cumsum(counts)]
     out['event_type'] = np.array([ev['type'] for p in pieces for ev in p['events']])
@@ -412,7 +444,9 @@ def separationKicks(events, rho_m, rng):
 
     Return:
         (main_kicks, child_kicks): [list] (event order, length, angle vector) of the main fragment's recoils,
-            [dict] (event id, k) -> (event order, length, angle vector) of the k-th new fragment of each entry.
+            [dict] (event id, k) -> (event order, length, angle vector) of the k-th new fragment of each entry
+            (numbered over all the applications of an entry with a parent), and (event id, k, 'recoil') -> [list]
+            of (event order, length, angle vector) of the recoils of that fragment, if it was fragmented again.
 
     """
 
@@ -428,6 +462,7 @@ def separationKicks(events, rho_m, rng):
         m_child = ev['mass']/n
         m_main = ev['parent_mass']
         recoil = np.zeros(2)
+        first = int(ev.get('first_serial', 0))
 
         for k in range(n):
 
@@ -445,36 +480,83 @@ def separationKicks(events, rho_m, rng):
 
             # The pair (new fragment, main fragment) separates from the main fragment's motion so far, which
             #   includes the recoils from the fragments it gave up before in this entry: the momentum is kept
-            child_kicks[(int(ev['id']), k)] = (order, ev['length'],
+            child_kicks[(int(ev['id']), first + k)] = (order, ev['length'],
                 recoil + v_rel*m_main/(m_main + m_child)*direction)
             recoil = recoil - v_rel*m_child/(m_main + m_child)*direction
 
-        main_kicks.append((order, ev['length'], recoil))
+        # The recoil of the fragment the entry was applied to: the main fragment, or a fragment of another entry
+        parent = _parentNode(ev)
+        if parent is None:
+            main_kicks.append((order, ev['length'], recoil))
+        else:
+            child_kicks.setdefault(parent + ('recoil',), []).append((order, ev['length'], recoil))
 
     return main_kicks, child_kicks
+
+
+def _parentNode(ev):
+    """ The fragment an event was applied to: None for the main fragment, or (complex_id, serial) of a fragment made
+    by another entry. """
+
+    if int(ev.get('parent_cid', -1)) < 0:
+        return None
+
+    return (int(ev['parent_cid']), max(int(ev.get('parent_serial', -1)), 0))
+
+
+def _eventOf(cid, k, events):
+    """ Index of the event which made the k-th fragment of the entry cid (an entry with a parent has an event for
+    every fragment of the parent), or of the first event of the entry if none has k. """
+
+    first_event = None
+    for j, ev in enumerate(events):
+        if int(ev['id']) != cid:
+            continue
+        if first_event is None:
+            first_event = j
+        first = int(ev.get('first_serial', 0))
+        if first <= k < first + max(int(ev['number']), 1):
+            return j
+
+    return first_event
+
+
+def _fragmentKicks(cid, k, events, main_kicks, child_kicks):
+    """ (event order, length, angle vector) of the deflections of the k-th fragment of the entry cid: those of the
+    fragment it was made from before it was made (the main fragment's recoils, or the history of a fragment of
+    another entry), its own separation, and its recoils if it was fragmented again. """
+
+    order = _eventOf(cid, k, events)
+    if order is None:
+        return []
+
+    parent = _parentNode(events[order])
+    if parent is None:
+        before = main_kicks
+    else:
+        before = _fragmentKicks(parent[0], parent[1], events, main_kicks, child_kicks)
+
+    hist = [kick for kick in before if kick[0] < order]
+
+    first = int(events[order].get('first_serial', 0))
+    if (cid, k) in child_kicks:
+        hist.append(child_kicks[(cid, k)])
+    elif (cid, first) in child_kicks:
+        hist.append(child_kicks[(cid, first)])
+
+    return hist + child_kicks.get((cid, k, 'recoil'), [])
 
 
 def kickHistory(main, cid, k, events, main_kicks, child_kicks):
     """ The deflections a piece took: (length, angle vector) of the main fragment's recoils before it was made, and its
     own. The main fragment has all the recoils; a grain or a piece of a dust entry takes the history of the fragment
-    it comes from (no deflection of its own). """
+    it comes from (no deflection of its own). A fragment made by an entry with a parent takes the history of the
+    fragment of the parent it was made from, up to then. """
 
     if main:
         return [(length, vec) for _, length, vec in main_kicks]
 
-    order = next((j for j, ev in enumerate(events) if int(ev['id']) == cid), None)
-    if order is None:
-        return []
-
-    hist = [(length, vec) for o, length, vec in main_kicks if o < order]
-    if (cid, k) in child_kicks:
-        _, length, vec = child_kicks[(cid, k)]
-        hist.append((length, vec))
-    elif (cid, 0) in child_kicks:
-        _, length, vec = child_kicks[(cid, 0)]
-        hist.append((length, vec))
-
-    return hist
+    return [(length, vec) for _, length, vec in _fragmentKicks(cid, k, events, main_kicks, child_kicks)]
 
 
 def displacement(hist, length):
@@ -536,9 +618,15 @@ def pieceDeflections(p, rng_seed):
         ord_a[rows] = pieceOrdinals(a['cid'][rows], a['main'][rows], a['grain'][rows])
     ord_d = pieceOrdinals(d['cid'], d['main'], d['grain'])
 
+    # The entries with a parent, whose fragments are told apart by their serial (the fragments of the other entries
+    #   are identical, and are told apart by their order)
+    parent_ids = set([int(ev['id']) for ev in events if int(ev.get('parent_cid', -1)) >= 0])
+
     def _hist(group, r, ordinal):
         if _hasBirths(group, r):
             return grainHistory(group, r, events, main_kicks, child_kicks)
+        if (int(group['cid'][r]) in parent_ids) and ('serial' in group) and (group['serial'][r] >= 0):
+            ordinal = int(group['serial'][r])
         return kickHistory(bool(group['main'][r]), int(group['cid'][r]), ordinal, events, main_kicks, child_kicks)
 
     off_a = [displacement(_hist(a, r, int(ord_a[r])), a['length'][r])[0] for r in range(len(a['mass']))]

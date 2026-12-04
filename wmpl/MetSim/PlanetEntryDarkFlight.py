@@ -71,11 +71,13 @@ RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'PlanetEntryDa
 
 def gammaAfterEntries(const, n_done):
     """ Drag coefficient Gamma of the main fragment after the first n_done fragmentation entries (in the Earth order,
-    which is also the order in which every trigger performs them): the 'A' entries with a gamma change it. """
+    which is also the order in which every trigger performs them): the 'A' entries and the 'M' entries of the main
+    fragment (without a parent) with a gamma change it. """
 
     gamma = const.gamma
     for entry in const.fragmentation_entries[:int(n_done)]:
-        if (entry.frag_type == 'A') and (entry.gamma is not None):
+        if (entry.gamma is not None) and ((entry.frag_type == 'A') \
+            or ((entry.frag_type == 'M') and (getattr(entry, 'parent', None) is None))):
             gamma = entry.gamma
 
     return gamma

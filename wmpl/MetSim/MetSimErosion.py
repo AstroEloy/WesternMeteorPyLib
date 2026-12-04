@@ -1130,6 +1130,7 @@ def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
         'main': frag.main,
         'grain': frag.grain,
         'complex_id': frag.complex_id,
+        'serial': getattr(frag, 'serial', None),
         'n_grains': frag.n_grains,
         'mass': frag.m,
         'mass_total': frag.m*frag.n_grains,
@@ -1141,6 +1142,7 @@ def recordTerminatedFragment(const, frag, reason, time, mass_dropped):
         'height': frag.h,
         'length': frag.length,
         'dyn_press': frag.dyn_press,
+        'gamma': frag.gamma,
         'lowest_height_crossed': getattr(frag, 'lowest_height_crossed', None),
         'birth': getattr(frag, 'birth', None),
         })
@@ -1183,6 +1185,7 @@ def recordHeightCrossing(const, frag, ht, h_start, v_start, m_start, length_star
         'main': frag.main,
         'grain': frag.grain,
         'complex_id': frag.complex_id,
+        'serial': getattr(frag, 'serial', None),
         'n_grains': frag.n_grains,
         'mass': mass,
         'mass_total': mass*frag.n_grains,
@@ -1294,51 +1297,95 @@ def disruptFragment(const, frag):
 TRIGGER_QUANTITIES = ('dyn_pressure', 'energy_per_area', 'energy_per_mass', 'density')
 
 
-def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_press):
-    """ Apply the fragmentation entries whose height the main fragment has passed, or whose trigger it has
-        reached.
 
-    An entry with a trigger_quantity is performed, whatever its height, on the first time step at which that
-    quantity of the main fragment reaches its trigger_value: 'dyn_pressure' (Pa, Gamma = 1, as stored in
-    frag_entry.dyn_pressure), 'energy_per_area' (J/m^2) or 'energy_per_mass' (J/kg), the aerodynamic energy
-    received since the beginning (Constants.main_energy_per_area and main_energy_per_mass), or 'density' (kg/m^3,
-    the atmosphere density of the dynamic pressure). An entry whose value is never reached is never performed, e.g.
-    an entry pinned to the dynamic pressure it had on Earth, on another planet. Every entry performed records the
-    height and the four quantities when it was performed, so that a run can be triggered again by any of them;
-    except by the dynamic pressure for an entry performed after the peak of the dynamic pressure, which the
-    trigger performs as soon as the rising dynamic pressure reaches its value. The time of an entry
-    (frag_entry.time) is the beginning of the time step in which it was performed, its height, speed and the
-    quantities are those after the step.
+def fragmentedEntryIds(const):
+    """ Find the fragmentation entries whose fragments are fragmented again by other entries.
 
     Arguments:
         const: [Constants object] Simulation constants.
-        frag: [Fragment object] Main fragment.
+
+    Return:
+        [set] IDs of the entries whose name is the parent of another entry.
+    """
+
+    # Names of the fragments which the entries are applied to
+    parent_names = set([getattr(frag_entry, 'parent', None) for frag_entry in const.fragmentation_entries])
+
+    return set([frag_entry.id for frag_entry in const.fragmentation_entries \
+        if (getattr(frag_entry, 'name', None) is not None) and (frag_entry.name in parent_names)])
+
+
+
+def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_press):
+    """ Apply the fragmentation entries whose height the fragment has passed, or whose trigger it has reached.
+        The entries without a parent are applied to the main fragment, and the entries with a parent to the
+        fragments made by the entry of that name.
+
+    An entry with a trigger_quantity is performed, whatever its height, on the first time step at which that
+    quantity of the fragment reaches its trigger_value: 'dyn_pressure' (Pa, Gamma = 1, as stored in
+    frag_entry.dyn_pressure), 'energy_per_area' (J/m^2) or 'energy_per_mass' (J/kg), the aerodynamic energy
+    received since the beginning (Constants.main_energy_per_area and main_energy_per_mass for the main fragment,
+    and the energy_per_area and energy_per_mass of a fragment which is fragmented again, which include the
+    energy received by its parent before it was made), or 'density' (kg/m^3, the atmosphere density of the
+    dynamic pressure). An entry whose value is never reached is never performed, e.g. an entry pinned to the
+    dynamic pressure it had on Earth, on another planet. Every entry performed records the height and the four
+    quantities when it was performed, of the first fragment it was applied to, so that a run can be triggered
+    again by any of them; except by the dynamic pressure for an entry performed after the peak of the dynamic
+    pressure, which the trigger performs as soon as the rising dynamic pressure reaches its value. The time of
+    an entry (frag_entry.time) is the beginning of the time step in which it was performed, its height, speed
+    and the quantities are those after the step.
+
+    Arguments:
+        const: [Constants object] Simulation constants.
+        frag: [Fragment object] Main fragment, or a fragment made by an entry with a name.
         fragments: [list] Fragments at the beginning of the time step.
         frag_children_all: [list] Fragments made in this time step, to which the fragments made by the entries
             are added.
-        dyn_press: [float] Dynamic pressure on the main fragment in this time step (Pa).
+        dyn_press: [float] Dynamic pressure on the fragment in this time step (Pa).
 
     Return:
         None
     """
 
-    # Get a list of complex fragmentations that are still to do
-    frags_to_do = [frag_entry for frag_entry in const.fragmentation_entries if not frag_entry.done]
+    # Get a list of complex fragmentations of the main fragment that are still to do
+    if frag.main:
+        frags_to_do = [frag_entry for frag_entry in const.fragmentation_entries if (not frag_entry.done) \
+            and (getattr(frag_entry, 'parent', None) is None)]
+
+    else:
+
+        # Find the name of the entry which made the fragment
+        frag_name = None
+        for frag_entry in const.fragmentation_entries:
+            if frag_entry.id == frag.complex_id:
+                frag_name = frag_entry.name
+
+        # Get a list of the entries of this fragment which were not applied to it yet
+        entries_done = getattr(frag, 'entries_done', ())
+        frags_to_do = [frag_entry for frag_entry in const.fragmentation_entries if (frag_name is not None) \
+            and (getattr(frag_entry, 'parent', None) == frag_name) and (frag_entry.id not in entries_done)]
 
     if len(frags_to_do):
 
-        # Quantities of the main fragment which can trigger the entries
+        # Quantities of the fragment which can trigger the entries
         trigger_values = {
             'dyn_pressure': dyn_press,
             'energy_per_area': const.main_energy_per_area,
             'energy_per_mass': const.main_energy_per_mass,
             'density': dyn_press/frag.v**2,
             }
+        if not frag.main:
+            trigger_values['energy_per_area'] = getattr(frag, 'energy_per_area', 0.0)
+            trigger_values['energy_per_mass'] = getattr(frag, 'energy_per_mass', 0.0)
+
+            # Highest dynamic pressure of the fragment since it was made, which tells whether an entry is performed
+            #   after the peak of its dynamic pressure (PlanetEntry.entriesAfterDynPressurePeak)
+            frag.dyn_press_peak = max(getattr(frag, 'dyn_press_peak', dyn_press), dyn_press)
 
         # Go through all fragmentations that needs to be performed
         for frag_entry in frags_to_do:
 
-            # Run an entry with a trigger when the quantity of the main fragment reaches its value
+            # Run an entry with a trigger when the quantity of the fragment reaches its value
             trigger_quantity = getattr(frag_entry, 'trigger_quantity', None)
             if trigger_quantity is not None:
 
@@ -1348,7 +1395,7 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
 
                 fragmentation_triggered = trigger_values[trigger_quantity] >= frag_entry.trigger_value
 
-            # Otherwise, check if the height of the main fragment is right to perform the operation.
+            # Otherwise, check if the height of the fragment is right to perform the operation.
             # Run if:
             # (a) If the fireball is going down and the fragmentation is for the downward direction
             # (b) If the fireball is going up and the fragmentation is for the upward direction
@@ -1364,6 +1411,13 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
             if fragmentation_triggered:
 
                 parent_initial_mass = frag.m
+
+                # The new fragments of all the applications of an entry with a parent (one for every fragment of the
+                #   parent) are numbered in turn
+                first_serial = 0
+                if recordsOn(const):
+                    first_serial = sum([application['number'] for application in \
+                        (getattr(frag_entry, 'applications', None) or [])])
 
                 # Change parameters of all fragments
                 if frag_entry.frag_type == "A":
@@ -1384,6 +1438,11 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
 
                     if frag_entry.sigma is not None:
                         frag.sigma = frag_entry.sigma
+
+                    # Update the drag coefficient
+                    if frag_entry.gamma is not None:
+                        frag.gamma = frag_entry.gamma
+                        frag.updateShapeDensityCoeff()
 
                     # Keep the erosion coefficient of the entry, which the height no longer changes
                     if frag_entry.erosion_coeff is not None:
@@ -1424,10 +1483,17 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
                         # Assign the complex fragmentation ID
                         frag_new.complex_id = frag_entry.id
 
+                        # A fragment which is fragmented again starts with the energy received by its parent,
+                        #   which can trigger its entries
+                        if getattr(frag_entry, 'name', None) is not None:
+                            frag_new.energy_per_area = trigger_values['energy_per_area']
+                            frag_new.energy_per_mass = trigger_values['energy_per_mass']
+                            frag_new.dyn_press_peak = dyn_press
+
                         # Which of the new fragments of the entry it is (they share the ID of the parent), for the
                         #   grains it releases (see spawnGrains)
                         if recordsOn(const):
-                            frag_new.serial = frag_num
+                            frag_new.serial = first_serial + frag_num
 
                         # Assign the mass to the new fragment
                         frag_new.m = new_frag_mass
@@ -1435,6 +1501,11 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
                         # Assign possible new ablation coeff to this fragment
                         if frag_entry.sigma is not None:
                             frag_new.sigma = frag_entry.sigma
+
+                        # Assign possible new drag coeff to this fragment
+                        if frag_entry.gamma is not None:
+                            frag_new.gamma = frag_entry.gamma
+                            frag_new.updateShapeDensityCoeff()
 
                         # If the fragment is eroding, set erosion parameters
                         if frag_entry.frag_type == "EF":
@@ -1476,6 +1547,14 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
                     # Assign the complex fragmentation ID
                     frag_new.complex_id = frag_entry.id
 
+                    # The fragment of the parent the dust comes from, for the grains it releases (see spawnGrains)
+                    if recordsOn(const) and (getattr(frag_entry, 'parent', None) is not None):
+                        frag_new.serial = first_serial
+
+                    # Assign possible new drag coeff to the dust grains
+                    if frag_entry.gamma is not None:
+                        frag_new.gamma = frag_entry.gamma
+
                     # Generate dust grains
                     grain_children, const = generateFragments(const, frag_new, dust_mass, \
                         frag_entry.mass_index, frag_entry.grain_mass_min, frag_entry.grain_mass_max, \
@@ -1485,18 +1564,40 @@ def applyFragmentationEntries(const, frag, fragments, frag_children_all, dyn_pre
                     frag_children_all += grain_children
                     const.n_active += len(grain_children)
 
+                # Set physical conditions at the moment of fragmentation, of the first fragment the entry is
+                #   applied to
+                if not frag_entry.done:
+                    frag_entry.time = const.total_time
+                    frag_entry.dyn_pressure = dyn_press
+                    frag_entry.velocity = frag.v
+                    frag_entry.parent_mass = parent_initial_mass
+                    frag_entry.fragmentation_height = frag.h
+                    frag_entry.energy_per_area = trigger_values['energy_per_area']
+                    frag_entry.energy_per_mass = trigger_values['energy_per_mass']
+                    frag_entry.density = trigger_values['density']
+                    frag_entry.dyn_pressure_peak = getattr(frag, 'dyn_press_peak', None)
+
+                # Record every application of the entry, to the main fragment or to each fragment of the parent:
+                #   where and when, the fragment it was applied to and its mass, the mass it took and the serials of
+                #   the fragments it made (see PlanetEntryClusters.entryEvents)
+                if recordsOn(const):
+                    if not getattr(frag_entry, 'applications', None):
+                        frag_entry.applications = []
+                    frag_entry.applications.append({'time': const.total_time, 'length': frag.length, 'height': frag.h,
+                        'velocity': frag.v, 'density': trigger_values['density'], 'dyn_pressure': dyn_press,
+                        'parent_main': bool(frag.main), 'parent_complex_id': frag.complex_id,
+                        'parent_serial': getattr(frag, 'serial', None), 'parent_mass': parent_initial_mass,
+                        'mass': parent_initial_mass - frag.m, 'first_serial': first_serial,
+                        'number': {'F': frag_entry.number, 'EF': frag_entry.number, 'D': 1}.get(frag_entry.frag_type,
+                            0)})
+
                 # Set the fragmentation as finished
                 frag_entry.done = True
 
-                # Set physical conditions at the moment of fragmentation
-                frag_entry.time = const.total_time
-                frag_entry.dyn_pressure = dyn_press
-                frag_entry.velocity = frag.v
-                frag_entry.parent_mass = parent_initial_mass
-                frag_entry.fragmentation_height = frag.h
-                frag_entry.energy_per_area = trigger_values['energy_per_area']
-                frag_entry.energy_per_mass = trigger_values['energy_per_mass']
-                frag_entry.density = trigger_values['density']
+                # Keep the entries which were applied to a fragment other than the main one
+                if not frag.main:
+                    entries_done += (frag_entry.id,)
+                    frag.entries_done = entries_done
 
 
 
@@ -1679,7 +1780,8 @@ def runSimulation(const, compute_wake=False):
             # Clear the conditions of the fragmentation of the previous run, which an entry not performed in this
             #   one (e.g. one whose trigger is not reached) would keep
             for name in ('time', 'dyn_pressure', 'velocity', 'parent_mass', 'mass', 'final_mass', \
-                'fragmentation_height', 'energy_per_area', 'energy_per_mass', 'density'):
+                'fragmentation_height', 'energy_per_area', 'energy_per_mass', 'density', 'dyn_pressure_peak', \
+                'applications'):
                 setattr(frag_entry, name, None)
 
 

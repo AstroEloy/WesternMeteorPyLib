@@ -635,7 +635,8 @@ def entriesAfterDynPressurePeak(results):
     """ Fragmentation entries performed after the dynamic pressure of the main fragment had peaked, i.e. at a lower
     dynamic pressure than before. Triggered by the dynamic pressure on the planet, such an entry fires when the
     rising dynamic pressure first reaches its value, before the peak and possibly before the entries that preceded
-    it on Earth.
+    it on Earth. An entry with a parent (applied to the fragments of another entry) is compared with the highest
+    dynamic pressure of the fragment it was first applied to, since the fragment was made.
 
     Arguments:
         results: [SimulationResults] Earth run.
@@ -652,6 +653,13 @@ def entriesAfterDynPressurePeak(results):
     for i, frag_entry in enumerate(results.const.fragmentation_entries):
 
         if not frag_entry.done:
+            continue
+
+        # An entry with a parent: the highest dynamic pressure of its fragment
+        if getattr(frag_entry, 'parent', None) is not None:
+            peak = getattr(frag_entry, 'dyn_pressure_peak', None)
+            if (peak is not None) and (frag_entry.dyn_pressure < peak*(1 - 1e-9)):
+                out.append(i)
             continue
 
         # The dynamic pressure of the steps before the one in which the entry fired
