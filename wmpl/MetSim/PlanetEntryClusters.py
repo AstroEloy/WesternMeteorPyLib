@@ -47,9 +47,11 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et
       al. 2022, equation 13), and only craters of at least 1 m are counted, as in the HiRISE mapping of the new
       crater clusters (Neidhart et al. 2023); a 0.5 m limit is also given, for the sub-metre craters mapped by
-      Podobnaya et al. (2026). Craters farther than 2 km from every other crater of the impact are a separate
-      impact site (the largest dispersion of the observed clusters is 1.9 km); the properties are those of the site
-      of the largest crater.
+      Podobnaya et al. (2026). With --min-crater, the craters smaller than it (e.g. the 10^5 craters of 0.2 m of
+      the gram grains of an eroding fragment, which cannot reach the counted sizes) are neither merged nor counted,
+      and their number and mass are given apart. Craters farther than 2 km from every other crater of the impact
+      are a separate impact site (the largest dispersion of the observed clusters is 1.9 km); the properties are
+      those of the site of the largest crater.
     - Cluster properties (Neidhart et al. 2023, Table 1): number of craters N_c, largest crater D_max, effective
       diameter D_eff = (sum D^3)^(1/3), dispersion d_med (median distance between all pairs of craters) and f_L, the
       fraction of craters larger than D_max/2. Every ground elevation of every run is one impact: none (no crater),
@@ -1248,7 +1250,7 @@ def _joinGrains(vectors, record):
 
 
 def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPED, MIN_CRATER_SUBMETRE),
-    map_level=None):
+    map_level=None, min_crater=None):
     """ Cluster properties of one run at every ground elevation, for every separation coefficient and soil.
 
     Arguments:
@@ -1263,10 +1265,12 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
         min_diams: [tuple] Smallest crater counted, for each set of properties.
         map_level: [int] Also return the craters (x, y, D, dark flight or not; before merging) at this level for the
             nominal combination.
+        min_crater: [float] Craters smaller than this (m) are neither merged nor counted; their number and the
+            mass of their pieces are given per level ('n_small', 'mass_small_kg'). All craters if None.
 
     Return:
-        [dict] (C_S, soil, min_diam) -> dict of arrays over the levels (n, d_max, d_eff, d_med, f_l), and
-            'n_meteorites' (pieces landing below 0.5 km/s), 'map' if asked.
+        [dict] (C_S, soil, min_diam) -> dict of arrays over the levels (n, d_max, d_eff, d_med, f_l, and n_small,
+            mass_small_kg with min_crater), and 'n_meteorites' (pieces landing below 0.5 km/s), 'map' if asked.
 
     """
 
@@ -1303,10 +1307,13 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
     level_of_crater = np.asarray(a['level'])[crater_a]
 
     out = {}
+    quantities = ('n', 'd_max', 'd_eff', 'd_med', 'f_l', 'n_sites')
+    if min_crater is not None:
+        quantities += ('n_small', 'mass_small_kg')
     for key in soils:
         for md in min_diams:
-            out[tuple(key) + (md,)] = {q: np.full(n_lev, np.nan) for q in ('n', 'd_max', 'd_eff', 'd_med', 'f_l',
-                'n_sites')}
+            out[tuple(key) + (md,)] = {q: np.full(n_lev, np.nan) for q in quantities}
+    mass_a, mass_d = np.asarray(a['mass'], dtype=np.float64), np.asarray(d['mass'], dtype=np.float64)
     crater_map = None
     n_meteorites = np.zeros(n_lev, dtype=np.int32)
 
@@ -1325,6 +1332,17 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
             # The pieces which make a crater, the arrivals first
             in_a = here_a[np.isfinite(crat_a[soil][crater_a[here_a]])]
             in_d = here_d[np.isfinite(crat_d[soil][crater_d[here_d], k])]
+
+            # The craters smaller than min_crater are left out, counted apart
+            if min_crater is not None:
+                small_a = crat_a[soil][crater_a[in_a]] < min_crater
+                small_d = crat_d[soil][crater_d[in_d], k] < min_crater
+                n_small = int(np.sum(small_a) + np.sum(small_d))
+                mass_small = float(np.sum(mass_a[crater_a[in_a[small_a]]]) + np.sum(mass_d[crater_d[in_d[small_d]]]))
+                for key in [key for key in out if key[1] == soil]:
+                    out[key]['n_small'][k], out[key]['mass_small_kg'][k] = n_small, mass_small
+                in_a, in_d = in_a[~small_a], in_d[~small_d]
+
             r_a, r_d = crater_a[in_a], crater_d[in_d]
             diam = np.concatenate([crat_a[soil][r_a], crat_d[soil][r_d, k]])
             is_dark = np.concatenate([np.zeros(len(r_a), dtype=bool), np.ones(len(r_d), dtype=bool)])
@@ -1383,14 +1401,15 @@ def _darkRows(dark, index, offset, count):
 def _runCratersTask(task):
     """ runCraters of one run (a task of assembleClusters). """
 
-    p, dark_rows, levels, combos, seed, map_level = task
+    p, dark_rows, levels, combos, seed, map_level, min_crater = task
 
-    return runCraters(p, dark_rows, levels, combos, [int(seed), int(p['index']), 2026], map_level=map_level)
+    return runCraters(p, dark_rows, levels, combos, [int(seed), int(p['index']), 2026], map_level=map_level,
+        min_crater=min_crater)
 
 
-def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_workers=1):
-    """ runCraters for every run, in n_workers processes; arrays (n_runs, n_levels) of the properties of every
-    combination. """
+def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_workers=1, min_crater=None):
+    """ runCraters for every run (smallest crater kept min_crater, m), in n_workers processes; arrays (n_runs,
+    n_levels) of the properties of every combination. """
 
     n, n_lev = len(pieces), len(levels)
     props = {}
@@ -1400,8 +1419,8 @@ def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_worke
     offsets = np.concatenate([[0], np.cumsum([len(p['dark']['mass']) for p in pieces])]).astype(np.int64)
     if offsets[-1] != len(dark['vel_ms']):
         raise ValueError("The dark flight results do not match the pieces")
-    tasks = ((p, _darkRows(dark, j, offsets[j], offsets[j + 1] - offsets[j]), levels, combos, seed, map_level)
-        for j, p in enumerate(pieces))
+    tasks = ((p, _darkRows(dark, j, offsets[j], offsets[j + 1] - offsets[j]), levels, combos, seed, map_level,
+        min_crater) for j, p in enumerate(pieces))
 
     pool = multiprocessing.get_context('spawn').Pool(n_workers) if n_workers > 1 else None
     try:
@@ -1470,6 +1489,10 @@ def summarizeClusters(props, n_meteorites, weights):
             'cluster_f_l': _dist(pr['f_l'], cluster),
             'several_sites': _prob(np.nan_to_num(pr['n_sites'], nan=0.0) >= 2),
             }
+        if 'n_small' in pr:
+            out['combos']['{:g}|{:s}|{:g}'.format(c_s, soil, md)].update({
+                'small_craters_left_out': float(np.mean(np.nan_to_num(pr['n_small'], nan=0.0).dot(weights))),
+                'small_craters_mass_kg': float(np.mean(np.nan_to_num(pr['mass_small_kg'], nan=0.0).dot(weights)))})
 
     out['meteorites'] = {'at_least_one': _prob(n_meteorites >= 1),
         'number': _dist(n_meteorites.astype(np.float64), n_meteorites >= 1)}
@@ -1734,7 +1757,7 @@ def runBlocks(n_dark, max_pieces=MAX_BLOCK_PIECES):
 
 
 def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_model, out_dir, odf_python,
-    odf_path=None, n_workers=3, nproc=3, rerun=False):
+    odf_path=None, n_workers=3, nproc=3, rerun=False, min_crater=None):
     """ The crater clusters of some runs of a Monte Carlo: their pieces (rerun, or those saved), dark flights and
     craters.
 
@@ -1800,7 +1823,7 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
     k0 = int(np.argmin(np.abs(levels)))
     combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
     props, n_meteorites, maps = assembleClusters(pieces, dark, levels, seed, combos, map_level=k0,
-        n_workers=n_workers)
+        n_workers=n_workers, min_crater=min_crater)
 
     return {'props': props, 'n_meteorites': n_meteorites, 'maps': maps, 'n_dark': len(cases['index']),
         'n_grains': int(np.sum(grain)), 'n_climbing': int(np.sum(climbing)),
@@ -1826,10 +1849,10 @@ def joinBlocks(parts):
 
 
 def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=None, n_workers=3, nproc=3,
-    n_runs=None, rerun=False, max_pieces=MAX_BLOCK_PIECES):
+    n_runs=None, rerun=False, max_pieces=MAX_BLOCK_PIECES, min_crater=None):
     """ Crater clusters of the climatology Monte Carlo saved in mc_dir (see the module description). The runs are done
     in blocks of at most max_pieces dark pieces (one block for a fit with few of them, whose files have no block in
-    their names).
+    their names). The craters smaller than min_crater (m) are neither merged nor counted (runCraters).
 
     Return:
         [dict] 'summary' (summarizeClusters), 'props' (arrays per combination), 'weights', 'index' (run indices),
@@ -1861,7 +1884,8 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
             print("  Block {:d}/{:d} of {:s}: runs {:d} to {:d}".format(k + 1, len(blocks), label, first, stop - 1),
                 flush=True)
         parts.append(clusterBlock(study, label, block_tag, runs[first:stop], data, inputs, log_rho, atm_model.ht,
-            wind_model, out_dir, odf_python, odf_path=odf_path, n_workers=n_workers, nproc=nproc, rerun=rerun))
+            wind_model, out_dir, odf_python, odf_path=odf_path, n_workers=n_workers, nproc=nproc, rerun=rerun,
+            min_crater=min_crater))
     res = joinBlocks(parts)
     props, n_meteorites, maps = res['props'], res['n_meteorites'], res['maps']
 
@@ -1875,7 +1899,8 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
     summary.update({'n_runs': int(len(runs)), 'trigger': str(data.get('trigger', 'dyn_pressure')),
         'n_dark_pieces': res['n_dark'], 'n_dark_grain_pieces': res['n_grains'], 'n_dark_climbing': res['n_climbing'],
         'n_runs_dark_climbing': res['runs_climbing'], 'wind': wind_model.sources, 'dark_dh_m': DARK_DH,
-        'opendf_path': res['opendf_path'], 'grain_flights': FLIGHTS_SOURCE if res['n_grains'] else None})
+        'opendf_path': res['opendf_path'], 'grain_flights': FLIGHTS_SOURCE if res['n_grains'] else None,
+        'min_crater_m': min_crater})
 
     return {'summary': summary, 'props': props, 'weights': weights, 'index': runs, 'maps': maps,
         'example': _exampleRun(props, n_meteorites, maps, weights, k0), 'k0': k0, 'n_meteorites': n_meteorites}
@@ -1957,6 +1982,9 @@ if __name__ == "__main__":
     arg_parser.add_argument('--nproc', type=int, default=3, help="Processes of the dark flights.")
     arg_parser.add_argument('--n-runs', type=int, help="Only the first n runs (tests).")
     arg_parser.add_argument('--rerun', action='store_true', help="Run again even if saved.")
+    arg_parser.add_argument('--min-crater', type=float, default=None, help="Craters smaller than this (m) are neither "
+        "merged nor counted, their number and mass given apart (for a fit with 10^5 gram grains per run). All by "
+        "default.")
     arg_parser.add_argument('--out', required=True, help="Output directory.")
     args = arg_parser.parse_args()
 
@@ -1969,7 +1997,7 @@ if __name__ == "__main__":
         label, mc_dir = spec.split('|')
         results[names.get(label, label)] = clusterStudy(study, label, mc_dir, args.winds, args.out,
             args.odf_python, odf_path=args.odf_path, n_workers=args.workers, nproc=args.nproc, n_runs=args.n_runs,
-            rerun=args.rerun)
+            rerun=args.rerun, min_crater=args.min_crater)
 
     observed = observedClusters(args.neidhart, args.podobnaya)
     summaries = {label: res['summary'] for label, res in results.items()}

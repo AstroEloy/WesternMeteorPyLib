@@ -178,7 +178,7 @@ def _mcArgs(inputs):
 
 
 def stepCommands(fit, pickle, out, inputs, lc=None, n=4000, n_storm=1500, workers=3, nproc=3, odf_python=None,
-    odf_path=None, python=None, ht_beg=None):
+    odf_path=None, python=None, ht_beg=None, min_crater=None):
     """ The command of every step (see the module description), all paths absolute.
 
     Arguments:
@@ -196,6 +196,7 @@ def stepCommands(fit, pickle, out, inputs, lc=None, n=4000, n_storm=1500, worker
         python: [str] Python of the other steps (this one by default).
         ht_beg: [float] Observed begin height (km) of the begin magnitude threshold, the begin of the trajectory
             if None (PlanetEntry.setupStudy).
+        min_crater: [float] Smallest crater (m) merged and counted in the clusters, all if None.
 
     Return:
         [dict] step -> command (list of arguments).
@@ -242,7 +243,8 @@ def stepCommands(fit, pickle, out, inputs, lc=None, n=4000, n_storm=1500, worker
             'physical', '--nproc', str(nproc), '--out', os.path.join(out, 'darkflight')],
         'clusters': _module('PlanetEntryClusters') + base + mc_dirs + ['--winds', inputs['winds']] + odf
             + ['--neidhart', inputs['neidhart'], '--podobnaya', inputs['podobnaya'], '--workers', str(workers),
-            '--nproc', str(nproc), '--out', os.path.join(out, 'clusters')],
+            '--nproc', str(nproc), '--out', os.path.join(out, 'clusters')]
+            + ([] if min_crater is None else ['--min-crater', repr(float(min_crater))]),
         }
 
 
@@ -305,7 +307,7 @@ def subprocessRunner(niceness=10):
 
 
 def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, workers=3, nproc=3, odf_python=None,
-    odf_path=None, niceness=10, dry_run=False, runner=None, ht_beg=None):
+    odf_path=None, niceness=10, dry_run=False, runner=None, ht_beg=None, min_crater=None):
     """ Run the steps of the study (see the module description).
 
     Keyword arguments:
@@ -314,6 +316,7 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
         dry_run: [bool] Only print the commands.
         runner: [callable] runner(command, log_path, env) -> exit status; subprocess by default (for tests).
         ht_beg: [float] Observed begin height (km) of the begin magnitude threshold (stepCommands).
+        min_crater: [float] Smallest crater (m) merged and counted in the clusters (stepCommands).
 
     Return:
         [dict] The manifest (also written to <out>/study_manifest.json unless dry_run).
@@ -324,7 +327,7 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
     inputs = marsInputs()
     out = os.path.abspath(out)
     commands = stepCommands(fit, pickle, out, inputs, lc=lc, n=n, n_storm=n_storm, workers=workers, nproc=nproc,
-        odf_python=odf_python, odf_path=odf_path, ht_beg=ht_beg)
+        odf_python=odf_python, odf_path=odf_path, ht_beg=ht_beg, min_crater=min_crater)
 
     manifest = {
         'created': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -333,7 +336,7 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
         'mars_inputs': inputs,
         'code': codeVersion(),
         'settings': {'n': n, 'n_storm': n_storm, 'workers': workers, 'nproc': nproc, 'odf_python': odf_python,
-            'odf_path': odf_path, 'niceness': niceness, 'ht_beg_km': ht_beg},
+            'odf_path': odf_path, 'niceness': niceness, 'ht_beg_km': ht_beg, 'min_crater_m': min_crater},
         'steps': {},
         }
 
@@ -393,11 +396,14 @@ if __name__ == "__main__":
     arg_parser.add_argument('--ht-beg', type=float, default=None, help="Observed begin height (km) on which the "
         "begin magnitude threshold is calibrated, when it is not the begin of the trajectory (e.g. the meteor entered "
         "the field of view of the camera there and a light curve starts higher). Passed to every step.")
+    arg_parser.add_argument('--min-crater', type=float, default=None, help="Craters smaller than this (m) are "
+        "neither merged nor counted in the clusters, for a fit with 10^5 gram grains per run. All by default.")
     args = arg_parser.parse_args()
 
     manifest = runStudy(args.json_path, args.pickle, args.out, lc=args.lc, steps=args.steps, n=args.n,
         n_storm=args.n_storm, workers=args.workers, nproc=args.nproc, odf_python=args.odf_python,
-        odf_path=args.odf_path, niceness=args.nice, dry_run=args.dry_run, ht_beg=args.ht_beg)
+        odf_path=args.odf_path, niceness=args.nice, dry_run=args.dry_run, ht_beg=args.ht_beg,
+        min_crater=args.min_crater)
 
     failed = [s for s, info in manifest['steps'].items() if info['exit_status'] != 0]
     sys.exit(1 if failed else 0)
