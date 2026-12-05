@@ -144,7 +144,7 @@ def test_magnitude_at_height_stops_at_the_lowest_point():
         leading_frag_height_arr=np.array([100e3, 60e3, 30e3, 20e3, 28e3, 27e3]),
         leading_frag_vel_arr=np.full(6, 10e3),
         abs_magnitude=np.array([2.0, -4.0, -9.0, -5.0, 1.0, 2.0]),
-        const=SimpleNamespace(h_kill=0.0, dt=0.005),
+        const=SimpleNamespace(h_kill=0.0, dt=0.005, v_kill=3000.0),
         )
 
     # Between 30 km (-9) and 20 km (-5) on the way down, not on the higher fragment at 27-28 km

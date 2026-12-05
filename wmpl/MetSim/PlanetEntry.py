@@ -901,9 +901,16 @@ def _descendingTrack(results):
 
 
 def magnitudeAtHeight(results, ht_query):
-    """ Absolute magnitude of the simulation at the given leading fragment height (first passage). """
+    """ Absolute magnitude of the simulation at the given leading fragment height (first passage). In the time step
+    in which the leading fragment at the lowest point slows down below v_kill, it gives light only until then, and
+    its magnitude, averaged over the step, depends on where in the step this happens: below the point before, the
+    magnitude is that of this point. """
 
-    _, ht, _, mag = _descendingTrack(results)
+    _, ht, vel, mag = _descendingTrack(results)
+
+    # Leave out the step in which the leading fragment at the lowest point slowed down below v_kill
+    if (len(ht) > 1) and (vel[-1] < results.const.v_kill):
+        ht, mag = ht[:-1], mag[:-1]
 
     return float(np.interp(ht_query, ht[::-1], mag[::-1]))
 
