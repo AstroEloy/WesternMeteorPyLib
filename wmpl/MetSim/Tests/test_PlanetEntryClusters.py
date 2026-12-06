@@ -176,9 +176,23 @@ def test_merging_follows_collins_equation_13():
 
 
 def _mergeAllPairs(x, y, diam):
-    """ The crater merging by comparing every pair after each merge. """
+    """ The crater merging by comparing every pair after each merge, once the craters at exactly the same place are one
+    crater of their summed volume there. """
 
     x, y, diam = list(map(float, x)), list(map(float, y)), list(map(float, diam))
+
+    k = 0
+    while k < len(diam):
+        same = [m for m in range(k + 1, len(diam)) if (x[m] == x[k]) and (y[m] == y[k])]
+        if same:
+            total = diam[k]**3
+            for m in same:
+                total = total + diam[m]**3
+            diam[k] = total**(1.0/3)
+            for m in same[::-1]:
+                del x[m], y[m], diam[m]
+        k += 1
+
     while len(diam) > 1:
         best = None
         for i in range(len(diam)):

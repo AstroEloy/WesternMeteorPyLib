@@ -114,13 +114,11 @@ import time
 import warnings
 
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from wmpl.Utils.CythonBuild import installPyximport
 installPyximport()
-from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
+from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping, medianPairDistance
 from wmpl.MetSim.MetSimErosion import atmDensity
 from wmpl.MetSim.PlanetEntry import setupStudy, runSim, loadAtmosphereTable, movableText
 from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
@@ -794,11 +792,13 @@ def mergeCraters(x, y, diam):
     """ Merge overlapping craters into one of the summed volume, at the volume-weighted centre, while two centres are
     closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et al. 2022, equation 13), the closest pair (relative to
     that distance) first, and of pairs equally close the first in the order of the craters. The merged crater takes
-    the place of the first of the two.
+    the place of the first of the two. Craters at exactly the same place are first one crater of their summed volume
+    there (in the place of the first of them).
 
     The merges, their order and their arithmetic are those of comparing every pair after each merge, but every crater
-    keeps its closest overlapping one, so the work grows as the square of the number of craters instead of its cube
-    (thousands of craters per impact for a fit with grains of grams; see PlanetEntryCratersCy).
+    keeps its closest overlapping one, and only the craters near a merge are looked at again, so the work grows with
+    the number of craters and of their neighbours (10^5 craters per impact for a fit with grains of grams; see
+    PlanetEntryCratersCy).
 
     """
 
@@ -806,8 +806,15 @@ def mergeCraters(x, y, diam):
 
 
 def impactSites(x, y, link=SITE_LINK):
-    """ Group craters into impact sites: craters closer than link (m) to any crater of a site belong to it (single
-    linkage). Return the site of every crater (the index of its first crater). """
+    """ Group craters into impact sites: craters not farther than link (m) from any crater of a site belong to it
+    (single linkage). Return the site of every crater (the index of its first crater).
+
+    The craters are put in square cells of side link/2, whose craters are closer than link to each other; craters not
+    farther than link are then at most two cells apart (three, with the rounding of the cells), and two such cells are
+    joined if any two of their craters are not farther than link. No list of the pairs is made (10^8 pairs of craters
+    within link for 10^4 craters at one site).
+
+    """
 
     x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
     n = len(x)
@@ -816,10 +823,36 @@ def impactSites(x, y, link=SITE_LINK):
     if (n < 2) or (math.hypot(np.ptp(x), np.ptp(y)) <= link):
         return np.zeros(n, dtype=np.int64)
 
-    pairs = cKDTree(np.column_stack([x, y])).query_pairs(link, output_type='ndarray')
-    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
-    n_sites, label = connected_components(graph, directed=False)
-    first = np.full(n_sites, n)
+    side = link/2
+    cxy = np.column_stack([np.floor((x - np.min(x))/side), np.floor((y - np.min(y))/side)]).astype(np.int64)
+    cells, cell = np.unique(cxy, axis=0, return_inverse=True)
+    cell = np.asarray(cell).ravel()
+    order = np.argsort(cell, kind='stable')
+    bounds = np.searchsorted(cell[order], np.arange(len(cells) + 1))
+    trees = [cKDTree(np.column_stack([x[order[a:b]], y[order[a:b]]])) for a, b in zip(bounds[:-1], bounds[1:])]
+    where = {(int(cx), int(cy)): c for c, (cx, cy) in enumerate(cells)}
+
+    # Cells joined into sites (union-find)
+    root = np.arange(len(cells))
+
+    def _find(c):
+        while root[c] != c:
+            root[c] = root[root[c]]
+            c = root[c]
+        return c
+
+    for c, (cx, cy) in enumerate(cells):
+        for dx in range(-3, 4):
+            for dy in range(-3, 4):
+                other = where.get((int(cx) + dx, int(cy) + dy))
+                if (other is None) or (other <= c):
+                    continue
+                a, b = _find(c), _find(other)
+                if (a != b) and (trees[c].count_neighbors(trees[other], link) > 0):
+                    root[max(a, b)] = min(a, b)
+
+    label = np.array([_find(c) for c in range(len(cells))])[cell]
+    first = np.full(len(cells), n)
     np.minimum.at(first, label, np.arange(n))
 
     return first[label]
@@ -844,10 +877,7 @@ def clusterProperties(x, y, diam, min_diam=MIN_CRATER_MAPPED, link=SITE_LINK):
     n = len(diam)
 
     d_max = float(np.max(diam))
-    d_med = np.nan
-    if n >= 2:
-        i, j = np.triu_indices(n, 1)
-        d_med = float(np.median(np.hypot(x[i] - x[j], y[i] - y[j])))
+    d_med = medianPairDistance(x, y)
 
     return {'n': n, 'd_max': d_max, 'd_eff': float(np.sum(diam**3)**(1.0/3)), 'd_med': d_med,
         'f_l': float(np.sum(diam > d_max/2))/n, 'n_sites': n_sites}
