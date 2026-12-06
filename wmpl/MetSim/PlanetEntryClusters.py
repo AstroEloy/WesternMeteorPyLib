@@ -1280,7 +1280,7 @@ def _joinGrains(vectors, record):
 
 
 def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPED, MIN_CRATER_SUBMETRE),
-    map_level=None, min_crater=None):
+    map_level=None, min_crater=None, level_index=None):
     """ Cluster properties of one run at every ground elevation, for every separation coefficient and soil.
 
     Arguments:
@@ -1297,6 +1297,8 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
             nominal combination.
         min_crater: [float] Craters smaller than this (m) are neither merged nor counted; their number and the
             mass of their pieces are given per level ('n_small', 'mass_small_kg'). All craters if None.
+        level_index: [ndarray] Indices of the levels done, all if None (the others are left not a number, without
+            meteorites).
 
     Return:
         [dict] (C_S, soil, min_diam) -> dict of arrays over the levels (n, d_max, d_eff, d_med, f_l, and n_small,
@@ -1347,7 +1349,8 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
     crater_map = None
     n_meteorites = np.zeros(n_lev, dtype=np.int32)
 
-    for k, level in enumerate(levels):
+    for k in (range(n_lev) if level_index is None else level_index):
+        level = levels[k]
 
         # The pieces in their dark flight at this level
         dark = (np.asarray(d['height']) > level) & ~climbing
@@ -1429,48 +1432,67 @@ def _darkRows(dark, index, offset, count):
 
 
 def _runCratersTask(task):
-    """ runCraters of one run (a task of assembleClusters). """
+    """ runCraters of one run, at all its levels or some (a task of assembleClusters). """
 
-    p, dark_rows, levels, combos, seed, map_level, min_crater = task
+    p, dark_rows, levels, combos, seed, map_level, min_crater, level_index = task
 
     return runCraters(p, dark_rows, levels, combos, [int(seed), int(p['index']), 2026], map_level=map_level,
-        min_crater=min_crater)
+        min_crater=min_crater, level_index=level_index)
+
+
+def levelParts(n_runs, n_levels, n_workers):
+    """ The levels of a run done in one task of assembleClusters: all of them (None) for at least twice as many runs
+    as processes; otherwise each run is split into as many tasks as it takes to have twice as many tasks as processes
+    (at most one per level), every n-th level in one, which spreads the levels where the merging takes long (those
+    of the highest ground, where grains still ablating arrive by the hundred thousand) over the tasks. A fit with
+    grains of grams has one run per block (MAX_BLOCK_PIECES). """
+
+    if (n_workers <= 1) or (n_runs >= 2*n_workers):
+        return [None]
+
+    n_parts = min(n_levels, -(-2*n_workers//max(n_runs, 1)))
+
+    return [np.arange(c, n_levels, n_parts) for c in range(n_parts)]
 
 
 def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_workers=1, min_crater=None):
-    """ runCraters for every run (smallest crater kept min_crater, m), in n_workers processes; arrays (n_runs,
-    n_levels) of the properties of every combination. """
+    """ runCraters for every run (smallest crater kept min_crater, m), in n_workers processes (whole runs, or parts
+    of their levels, see levelParts); arrays (n_runs, n_levels) of the properties of every combination. """
 
     n, n_lev = len(pieces), len(levels)
     props = {}
-    maps = []
+    maps = [None]*n if map_level is not None else []
     n_meteorites = np.zeros((n, n_lev), dtype=np.int32)
 
     offsets = np.concatenate([[0], np.cumsum([len(p['dark']['mass']) for p in pieces])]).astype(np.int64)
     if offsets[-1] != len(dark['vel_ms']):
         raise ValueError("The dark flight results do not match the pieces")
+    parts = levelParts(n, n_lev, n_workers)
     tasks = ((p, _darkRows(dark, j, offsets[j], offsets[j + 1] - offsets[j]), levels, combos, seed, map_level,
-        min_crater) for j, p in enumerate(pieces))
+        min_crater, part) for j, p in enumerate(pieces) for part in parts)
 
     pool = multiprocessing.get_context('spawn').Pool(n_workers) if n_workers > 1 else None
     try:
-        results = pool.imap(_runCratersTask, tasks, chunksize=4) if pool else map(_runCratersTask, tasks)
+        results = pool.imap(_runCratersTask, tasks, chunksize=4 if parts[0] is None else 1) if pool \
+            else map(_runCratersTask, tasks)
         t0 = time.time()
-        for j, res in enumerate(results):
+        for t, res in enumerate(results):
 
-            if (j + 1)%500 == 0 or (j + 1) == n:
-                print("  Craters: {:d}/{:d} runs, {:.0f} s".format(j + 1, n, time.time() - t0), flush=True)
-
+            j, part = divmod(t, len(parts))
+            ks = np.arange(n_lev) if parts[part] is None else parts[part]
             for key, vals in res.items():
                 if key in ('n_meteorites', 'map'):
                     continue
                 if key not in props:
                     props[key] = {q: np.full((n, n_lev), np.nan) for q in vals}
                 for q, arr in vals.items():
-                    props[key][q][j] = arr
-            n_meteorites[j] = res['n_meteorites']
-            if map_level is not None:
-                maps.append(res['map'])
+                    props[key][q][j, ks] = arr[ks]
+            n_meteorites[j, ks] = res['n_meteorites'][ks]
+            if (map_level is not None) and np.any(ks == map_level):
+                maps[j] = res['map']
+
+            if (part == len(parts) - 1) and ((j + 1)%500 == 0 or (j + 1) == n):
+                print("  Craters: {:d}/{:d} runs, {:.0f} s".format(j + 1, n, time.time() - t0), flush=True)
 
     finally:
         if pool:

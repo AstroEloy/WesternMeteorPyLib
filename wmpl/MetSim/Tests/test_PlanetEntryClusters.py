@@ -15,6 +15,7 @@ from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displa
     clusterProperties, impactSites, MarsWindModel, runCraters, observedClusters, darkResponses, \
     assembleClusters, pieceDeflections, grainSeparations, casesDigest, darkFlightsToRun, runBlocks, joinBlocks, \
     runsWithPieces, WIND_FREE_ABOVE, FLIGHTS_SOURCE
+from wmpl.MetSim.PlanetEntryClusters import levelParts
 from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
@@ -949,6 +950,35 @@ def test_craters_of_every_kind_of_piece():
     assert n_craters == [26, 26, 26, 31, 31, 31, 28, 28, 28] and out['n_meteorites'].tolist() == [1, 1, 1]
 
 
+def test_levels_of_a_run_shared_among_processes():
+    """ With fewer runs than twice the processes, the levels of each run are split among tasks, every n-th level in
+    one (at most one task per level), and the runs assembled from these parts are those done whole: the properties,
+    the meteorites and the map at its level. """
+
+    assert levelParts(6, 120, 3) == [None] and levelParts(1, 120, 1) == [None]
+    parts = levelParts(1, 120, 3)
+    assert [part.tolist() for part in parts] == [list(range(c, 120, 6)) for c in range(6)]
+    assert len(levelParts(5, 120, 3)) == 2 and len(levelParts(2, 120, 3)) == 3
+    assert [part.tolist() for part in levelParts(1, 4, 3)] == [[0], [1], [2], [3]]
+
+    p, dark_res, levels = _everyKindOfPiece()
+    combos = [(0.0, 'collins2022'), (1.5, 'collins2022'), (1.5, 'williams2014')]
+    whole = assembleClusters([p], dark_res, levels, 9, combos, map_level=1, n_workers=1)
+    shared = assembleClusters([p], dark_res, levels, 9, combos, map_level=1, n_workers=3)
+    for key in whole[0]:
+        for q in whole[0][key]:
+            assert np.array_equal(whole[0][key][q], shared[0][key][q], equal_nan=True), (key, q)
+    assert np.array_equal(whole[1], shared[1]) and whole[1].tolist() == [[1, 1, 1]]
+    assert all(np.array_equal(whole[2][0][key], shared[2][0][key]) for key in ('x', 'y', 'd', 'dark'))
+
+    # Every level was done (the arrivals make craters at all of them), and a part does only its own
+    assert np.all(np.isfinite(shared[0][(1.5, 'collins2022', 0.5)]['d_max']))
+    part = runCraters(p, dark_res, levels, combos, [9, 4, 2026], map_level=1, level_index=np.array([1]))
+    d_max = part[(1.5, 'collins2022', 0.5)]['d_max']
+    assert np.isnan(d_max[0]) and np.isfinite(d_max[1]) and np.isnan(d_max[2])
+    assert part['n_meteorites'].tolist() == [0, 1, 0] and part['map'] is not None
+
+
 def test_saved_dark_flights_are_used_only_for_their_cases():
     """ Dark flights saved for other cases are flown again; without a digest (an earlier version) they are used. """
 
@@ -1039,6 +1069,7 @@ if __name__ == "__main__":
     test_grains_of_a_group_make_their_own_craters()
     test_dark_grains_land_at_their_own_places()
     test_craters_of_every_kind_of_piece()
+    test_levels_of_a_run_shared_among_processes()
     test_saved_dark_flights_are_used_only_for_their_cases()
     test_grain_pieces_need_their_birth()
     test_cases_digest_tells_other_cases()
