@@ -16,6 +16,8 @@ from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displa
     assembleClusters, pieceDeflections, grainSeparations, casesDigest, darkFlightsToRun, runBlocks, joinBlocks, \
     runsWithPieces, WIND_FREE_ABOVE, FLIGHTS_SOURCE
 from wmpl.MetSim.PlanetEntryClusters import levelParts
+from wmpl.MetSim.PlanetEntryClusters import levelsDone, cellWeights, summarizeClusters
+from wmpl.MetSim.PlanetEntryMonteCarlo import weightedQuantiles
 from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter
@@ -979,6 +981,123 @@ def test_levels_of_a_run_shared_among_processes():
     assert part['n_meteorites'].tolist() == [0, 1, 0] and part['map'] is not None
 
 
+def test_highest_ground_done_in_one_run_in_k():
+    """ With a height, the ground above it (not at it) is done only in the runs whose index is a multiple of K, and
+    each elevation weighs its area over the share of the runs done there: its mean over the runs is its area. Ground
+    of the surface done in no run is an error. """
+
+    levels = np.array([-1000.0, 0.0, 8000.0, 9000.0, 12000.0])
+    index = np.arange(20, 27)
+    assert np.all(levelsDone(index, levels))
+    done = levelsDone(index, levels, high_above=8000.0, high_every=3)
+    assert np.all(done[:, :3]) and done[:, 3:].tolist() == [[i in (21, 24)]*2 for i in index]
+
+    w = np.array([0.3, 0.4, 0.2, 0.06, 0.04])
+    cell = cellWeights(done, w)
+    assert np.allclose(np.mean(cell, axis=0), w, rtol=1e-14, atol=0)
+    assert np.all(cell[~done] == 0) and np.allclose(cell[done[:, 3], 3], 0.06*7/2, rtol=1e-14, atol=0)
+    assert np.array_equal(cellWeights(np.ones((7, 5), dtype=bool), w), np.tile(w, (7, 1)))
+
+    # Ground without area may be done in no run
+    cellWeights(levelsDone([1, 2], levels, high_above=8000.0, high_every=3), [0.5, 0.5, 0.0, 0.0, 0.0])
+    try:
+        cellWeights(levelsDone([1, 2], levels, high_above=8000.0, high_every=3), w)
+        assert False
+    except ValueError:
+        pass
+
+
+def _keyOf(key):
+    """ Key of a combination (C_S, soil, smallest crater) in the summary. """
+
+    return '{:g}|{:s}|{:g}'.format(*key)
+
+
+def _summaryProps(rng, n_runs, n_levels, k):
+    """ Cluster properties of a combination for runs that, from the level k up, repeat those of every third run (which
+    the runs done there in one in three stand for). """
+
+    n = rng.integers(0, 4, (n_runs, n_levels)).astype(np.float64)
+    pr = {'n': n, 'n_sites': np.minimum(n, rng.integers(1, 3, n.shape)), 'd_max': np.where(n >= 1, rng.uniform(1, 9,
+        n.shape), np.nan), 'd_med': np.where(n >= 2, rng.uniform(5, 500, n.shape), np.nan),
+        'n_small': rng.integers(0, 50, n.shape).astype(np.float64), 'mass_small_kg': rng.uniform(0, 2, n.shape)}
+    pr['d_eff'], pr['f_l'] = 1.1*pr['d_max'], np.where(n >= 1, 1.0/np.maximum(n, 1), np.nan)
+    n_meteorites = rng.integers(0, 3, (n_runs, n_levels))
+    for arr in list(pr.values()) + [n_meteorites]:
+        arr[:, k:] = np.repeat(arr[::3, k:], 3, axis=0)
+
+    return pr, n_meteorites
+
+
+def test_summary_of_the_highest_ground_done_in_one_run_in_k():
+    """ The outcomes with the highest ground done in one run in three are those of all the runs done everywhere if
+    the others repeat them there, and the distributions are weighted by the share of the runs done; an outcome
+    certain everywhere has no standard error (the runs done at the highest ground have larger sums over the surface,
+    but all alike), and with every ground done in every run the error is the scatter of the runs. """
+
+    rng = np.random.default_rng(12)
+    levels = np.array([-1000.0, 0.0, 3000.0, 9000.0, 12000.0])
+    w = np.array([0.3, 0.4, 0.2, 0.06, 0.04])
+    key = (1.5, 'collins2022', 0.5)
+    full, n_met_full = _summaryProps(rng, 12, 5, 3)
+    done = levelsDone(np.arange(12), levels, high_above=8000.0, high_every=3)
+    some = {q: np.where(done, arr, np.nan) for q, arr in full.items()}
+    n_met_some = np.where(done, n_met_full, 0)
+
+    ref = summarizeClusters({key: full}, n_met_full, w)
+    out = summarizeClusters({key: some}, n_met_some, cellWeights(done, w))
+    c_ref, c_out = ref['combos'][_keyOf(key)], out['combos'][_keyOf(key)]
+    for name in ('none', 'single', 'cluster', 'several_sites'):
+        assert abs(c_out[name]['p'] - c_ref[name]['p']) < 1e-14, name
+    assert abs(sum(c_out[name]['p'] for name in ('none', 'single', 'cluster')) - 1.0) < 1e-14
+    for name in ('small_craters_left_out', 'small_craters_mass_kg'):
+        assert np.isclose(c_out[name], c_ref[name], rtol=1e-14, atol=0), name
+    assert abs(out['meteorites']['at_least_one']['p'] - ref['meteorites']['at_least_one']['p']) < 1e-14
+
+    cell = cellWeights(done, w)
+    cluster = np.nan_to_num(some['n']) >= 2
+    assert c_out['cluster_d_med_m'] == weightedQuantiles(some['d_med'][cluster], cell[cluster], out['quantiles'])
+    assert c_out['cluster_d_med_m'] != weightedQuantiles(some['d_med'][cluster], np.tile(w, (12, 1))[cluster],
+        out['quantiles'])
+
+    certain = summarizeClusters({key: dict(some, n=np.where(done, 3.0, np.nan))}, n_met_some, cell)
+    assert abs(certain['combos'][_keyOf(key)]['cluster']['p'] - 1.0) < 1e-14
+    assert certain['combos'][_keyOf(key)]['cluster']['se'] == 0.0
+
+    per_run = (np.nan_to_num(full['n']) >= 2).astype(np.float64).dot(w)
+    assert np.isclose(c_ref['cluster']['se'], np.std(per_run, ddof=1)/math.sqrt(12), rtol=1e-12, atol=0)
+
+
+def test_assembly_of_the_levels_done():
+    """ The runs done at some ground elevations only: not a number and no meteorites at the others (no map if its
+    level is not done), and at theirs what the runs done everywhere give, in the order of the runs, in one process
+    or several (the runs done at the most elevations first, the levels shared among the tasks). """
+
+    pieces, darks = [], []
+    for index in (4, 5, 6):
+        p, dark_res, levels = _everyKindOfPiece()
+        p['index'] = index
+        pieces.append(p)
+        darks.append(dark_res)
+    dark = {key: np.concatenate([res[key] for res in darks]) for key in darks[0]}
+    combos = [(0.0, 'collins2022'), (1.5, 'collins2022')]
+    done = np.array([[True, True, False], [True, True, True], [False, False, True]])
+
+    full = assembleClusters(pieces, dark, levels, 9, combos, map_level=1, n_workers=1)
+    assert len(set(np.round(full[0][(1.5, 'collins2022', 0.5)]['d_med'][:, 2], 6))) == 3
+    for n_workers in (1, 3):
+        props, n_meteorites, maps = assembleClusters(pieces, dark, levels, 9, combos, map_level=1,
+            n_workers=n_workers, done=done)
+        for key in full[0]:
+            for q in full[0][key]:
+                assert np.array_equal(props[key][q][done], full[0][key][q][done], equal_nan=True), (key, q)
+                assert np.all(np.isnan(props[key][q][~done])), (key, q)
+        assert np.array_equal(n_meteorites[done], full[1][done]) and np.all(n_meteorites[~done] == 0)
+        assert np.all(full[1] == 1)
+        assert all(np.array_equal(maps[j][q], full[2][j][q]) for j in (0, 1) for q in ('x', 'y', 'd', 'dark'))
+        assert maps[2] is None
+
+
 def test_saved_dark_flights_are_used_only_for_their_cases():
     """ Dark flights saved for other cases are flown again; without a digest (an earlier version) they are used. """
 
@@ -1070,6 +1189,9 @@ if __name__ == "__main__":
     test_dark_grains_land_at_their_own_places()
     test_craters_of_every_kind_of_piece()
     test_levels_of_a_run_shared_among_processes()
+    test_highest_ground_done_in_one_run_in_k()
+    test_summary_of_the_highest_ground_done_in_one_run_in_k()
+    test_assembly_of_the_levels_done()
     test_saved_dark_flights_are_used_only_for_their_cases()
     test_grain_pieces_need_their_birth()
     test_cases_digest_tells_other_cases()

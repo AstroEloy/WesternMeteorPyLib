@@ -56,6 +56,11 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       diameter D_eff = (sum D^3)^(1/3), dispersion d_med (median distance between all pairs of craters) and f_L, the
       fraction of craters larger than D_max/2. Every ground elevation of every run is one impact: none (no crater),
       a single crater, or a cluster (two craters or more); the outcomes are averaged over the surface (hypsometry).
+    - Highest ground (--high-above, --high-every): the ground elevations above a height can be done in one run in K
+      only (every K-th run; the runs are independent draws, so these are a random sample of them), each elevation
+      counting as the mean over the runs done there. For a fit with grains of grams, the merging of the 10^5 craters
+      of the grains still ablating at the highest ground, a fraction of a percent of the surface, takes most of the
+      time (Kosice, run 0: 96.5% of it above 8 km, 0.44% of the surface).
 
 The observed new impacts of Mars are summarized from the catalogues for comparison: Neidhart et al. (2021,
 Zenodo 10.5281/zenodo.5760176; 634 clusters, craters of at least 1 m) and Podobnaya et al. (2026, Zenodo
@@ -1455,11 +1460,36 @@ def levelParts(n_runs, n_levels, n_workers):
     return [np.arange(c, n_levels, n_parts) for c in range(n_parts)]
 
 
-def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_workers=1, min_crater=None):
-    """ runCraters for every run (smallest crater kept min_crater, m), in n_workers processes (whole runs, or parts
-    of their levels, see levelParts); arrays (n_runs, n_levels) of the properties of every combination. """
+def levelsDone(index, levels, high_above=None, high_every=None):
+    """ The ground elevations done in each run: all of them, or with high_above (m) those above it only in the runs
+    whose index is a multiple of high_every (cellWeights then counts each of them as the mean over those runs). For a
+    fit with grains of grams, the merging takes most of the time at the highest ground, where grains still ablating
+    arrive by the hundred thousand, a fraction of a percent of the surface.
+
+    Arguments:
+        index: [ndarray] Indices of the runs in the Monte Carlo.
+        levels: [ndarray] Ground elevations (m).
+
+    Return:
+        [ndarray] bool (n_runs, n_levels).
+
+    """
+
+    done = np.ones((len(index), len(levels)), dtype=bool)
+    if high_above is not None:
+        done[:, np.asarray(levels) > high_above] = (np.asarray(index)%int(high_every) == 0)[:, None]
+
+    return done
+
+
+def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_workers=1, min_crater=None, done=None):
+    """ runCraters for every run (smallest crater kept min_crater, m) at its ground elevations done (done: bool,
+    n_runs x n_levels, all if None; not a number and no meteorites at the others), in n_workers processes (whole
+    runs, or parts of their levels, see levelParts; one task at a time, the runs done at the most elevations first,
+    as the tasks take very different times); arrays (n_runs, n_levels) of the properties of every combination. """
 
     n, n_lev = len(pieces), len(levels)
+    done = np.ones((n, n_lev), dtype=bool) if done is None else np.asarray(done, dtype=bool)
     props = {}
     maps = [None]*n if map_level is not None else []
     n_meteorites = np.zeros((n, n_lev), dtype=np.int32)
@@ -1468,18 +1498,20 @@ def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_worke
     if offsets[-1] != len(dark['vel_ms']):
         raise ValueError("The dark flight results do not match the pieces")
     parts = levelParts(n, n_lev, n_workers)
-    tasks = ((p, _darkRows(dark, j, offsets[j], offsets[j + 1] - offsets[j]), levels, combos, seed, map_level,
-        min_crater, part) for j, p in enumerate(pieces) for part in parts)
+    jobs = [(j, ks) for j in np.argsort(-np.sum(done, axis=1), kind='stable') for ks in (
+        [np.nonzero(done[j])[0]] if parts[0] is None else [part[done[j, part]] for part in parts]) if len(ks)]
+    tasks = ((pieces[j], _darkRows(dark, j, offsets[j], offsets[j + 1] - offsets[j]), levels, combos, seed,
+        map_level, min_crater, ks) for j, ks in jobs)
+    left = np.bincount([j for j, _ in jobs], minlength=n)
+    n_runs = int(np.count_nonzero(left))
 
     pool = multiprocessing.get_context('spawn').Pool(n_workers) if n_workers > 1 else None
     try:
-        results = pool.imap(_runCratersTask, tasks, chunksize=4 if parts[0] is None else 1) if pool \
-            else map(_runCratersTask, tasks)
+        results = pool.imap(_runCratersTask, tasks) if pool else map(_runCratersTask, tasks)
         t0 = time.time()
-        for t, res in enumerate(results):
+        finished = 0
+        for (j, ks), res in zip(jobs, results):
 
-            j, part = divmod(t, len(parts))
-            ks = np.arange(n_lev) if parts[part] is None else parts[part]
             for key, vals in res.items():
                 if key in ('n_meteorites', 'map'):
                     continue
@@ -1491,8 +1523,12 @@ def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_worke
             if (map_level is not None) and np.any(ks == map_level):
                 maps[j] = res['map']
 
-            if (part == len(parts) - 1) and ((j + 1)%500 == 0 or (j + 1) == n):
-                print("  Craters: {:d}/{:d} runs, {:.0f} s".format(j + 1, n, time.time() - t0), flush=True)
+            left[j] -= 1
+            if left[j] == 0:
+                finished += 1
+                if (finished%500 == 0) or (finished == n_runs):
+                    print("  Craters: {:d}/{:d} runs, {:.0f} s".format(finished, n_runs, time.time() - t0),
+                        flush=True)
 
     finally:
         if pool:
@@ -1507,17 +1543,47 @@ def assembleClusters(pieces, dark, levels, seed, combos, map_level=None, n_worke
 
 ### SUMMARY ###
 
+def cellWeights(done, level_weights):
+    """ Weight of every run at every ground elevation in the averages over the runs and the surface: the area weight
+    of the elevation over the share of the runs done there, so that each elevation counts as the mean over its runs
+    (an elevation done in one run in K counts K times in those runs), and 0 where not done.
+
+    Arguments:
+        done: [ndarray] Elevations done in each run (bool, n_runs x n_levels; levelsDone).
+        level_weights: [ndarray] Area weight of each elevation (hypsometry).
+
+    Return:
+        [ndarray] (n_runs, n_levels).
+
+    """
+
+    done = np.asarray(done, dtype=bool)
+    level_weights = np.asarray(level_weights, dtype=np.float64)
+    share = np.mean(done, axis=0)
+    if np.any((share == 0) & (level_weights > 0)):
+        raise ValueError("A ground elevation of the surface is done in no run")
+
+    return np.where(done, level_weights/np.where(share > 0, share, 1.0), 0.0)
+
+
 def summarizeClusters(props, n_meteorites, weights):
     """ Outcomes averaged over the surface (mean and standard error over the runs) and distributions (5/16/50/84/95 %,
-    weighted by the surface area) of the cluster properties, for every combination (C_S, soil, smallest crater). """
+    weighted by the surface area) of the cluster properties, for every combination (C_S, soil, smallest crater).
+    weights: area weights of the ground elevations, or of every run at every elevation (cellWeights). """
 
     quants = (0.05, 0.16, 0.5, 0.84, 0.95)
     out = {'quantiles': list(quants), 'combos': {}}
+    weights = np.broadcast_to(np.asarray(weights, dtype=np.float64), np.shape(n_meteorites))
+
+    # The runs done at the same elevations are alike, but not those done at others (their sums over the surface have
+    #   another mean): the standard error is that of the scatter of each group of runs about its own mean
+    group = np.unique(weights > 0, axis=0, return_inverse=True)[1].reshape(-1)
+    groups = [np.nonzero(group == g)[0] for g in np.unique(group)]
 
     def _prob(mask):
-        per_run = mask.astype(np.float64).dot(weights)
-        return {'p': float(np.mean(per_run)), 'se': float(np.std(per_run, ddof=1)/math.sqrt(len(per_run)))
-            if len(per_run) > 1 else 0.0}
+        per_run = np.sum(np.where(mask, weights, 0.0), axis=1)
+        var = sum(len(g)*np.var(per_run[g], ddof=1) for g in groups if len(g) > 1)
+        return {'p': float(np.mean(per_run)), 'se': float(math.sqrt(var)/len(per_run))}
 
     def _dist(values, mask):
         w = np.broadcast_to(weights, values.shape)
@@ -1543,8 +1609,10 @@ def summarizeClusters(props, n_meteorites, weights):
             }
         if 'n_small' in pr:
             out['combos']['{:g}|{:s}|{:g}'.format(c_s, soil, md)].update({
-                'small_craters_left_out': float(np.mean(np.nan_to_num(pr['n_small'], nan=0.0).dot(weights))),
-                'small_craters_mass_kg': float(np.mean(np.nan_to_num(pr['mass_small_kg'], nan=0.0).dot(weights)))})
+                'small_craters_left_out': float(np.mean(np.sum(np.nan_to_num(pr['n_small'], nan=0.0)*weights,
+                    axis=1))),
+                'small_craters_mass_kg': float(np.mean(np.sum(np.nan_to_num(pr['mass_small_kg'], nan=0.0)*weights,
+                    axis=1)))})
 
     out['meteorites'] = {'at_least_one': _prob(n_meteorites >= 1),
         'number': _dist(n_meteorites.astype(np.float64), n_meteorites >= 1)}
@@ -1565,6 +1633,11 @@ def writeTable(summaries, observed, out_dir):
 
     labels = list(summaries.keys())
     rows = [('Runs', [summaries[lab]['n_runs'] for lab in labels], '')]
+    if any(summaries[lab].get('high_above_m') is not None for lab in labels):
+        rows.append(('Runs done at the highest ground (each elevation the mean over them)', ['all'
+            if summaries[lab].get('high_above_m') is None else '{:d}, above {:g} km (one in {:d})'.format(
+            summaries[lab]['n_runs_high'], summaries[lab]['high_above_m']/1000, summaries[lab]['high_every'])
+            for lab in labels], ''))
 
     def _pct(entry):
         return '{:.1f} +- {:.1f}'.format(100*entry['p'], 100*entry['se'])
@@ -1809,7 +1882,7 @@ def runBlocks(n_dark, max_pieces=MAX_BLOCK_PIECES):
 
 
 def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_model, out_dir, odf_python,
-    odf_path=None, n_workers=3, nproc=3, rerun=False, min_crater=None):
+    odf_path=None, n_workers=3, nproc=3, rerun=False, min_crater=None, done=None):
     """ The crater clusters of some runs of a Monte Carlo: their pieces (rerun, or those saved), dark flights and
     craters.
 
@@ -1819,6 +1892,9 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
         data: [dict] The saved Monte Carlo (loadMonteCarlo).
         inputs, log_rho, atm_ht: Its entry conditions and atmospheres (sampleInputs), and the heights of the latter.
         wind_model: [MarsWindModel]
+
+    Keyword arguments:
+        done: [ndarray] Ground elevations done in each run (levelsDone), all if None.
 
     Return:
         [dict] 'props', 'n_meteorites' and 'maps' of assembleClusters, 'n_dark', 'n_grains', 'n_climbing' (dark pieces,
@@ -1875,7 +1951,7 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
     k0 = int(np.argmin(np.abs(levels)))
     combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
     props, n_meteorites, maps = assembleClusters(pieces, dark, levels, seed, combos, map_level=k0,
-        n_workers=n_workers, min_crater=min_crater)
+        n_workers=n_workers, min_crater=min_crater, done=done)
 
     return {'props': props, 'n_meteorites': n_meteorites, 'maps': maps, 'n_dark': len(cases['index']),
         'n_grains': int(np.sum(grain)), 'n_climbing': int(np.sum(climbing)),
@@ -1901,14 +1977,17 @@ def joinBlocks(parts):
 
 
 def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=None, n_workers=3, nproc=3,
-    n_runs=None, rerun=False, max_pieces=MAX_BLOCK_PIECES, min_crater=None):
+    n_runs=None, rerun=False, max_pieces=MAX_BLOCK_PIECES, min_crater=None, high_above=None, high_every=None):
     """ Crater clusters of the climatology Monte Carlo saved in mc_dir (see the module description). The runs are done
     in blocks of at most max_pieces dark pieces (one block for a fit with few of them, whose files have no block in
-    their names). The craters smaller than min_crater (m) are neither merged nor counted (runCraters).
+    their names). The craters smaller than min_crater (m) are neither merged nor counted (runCraters). With
+    high_above (m), the ground above it is done in one run in high_every only (levelsDone), each elevation there
+    counting as the mean over those runs (cellWeights).
 
     Return:
-        [dict] 'summary' (summarizeClusters), 'props' (arrays per combination), 'weights', 'index' (run indices),
-            'maps' and 'example' (figure 21), 'k0' (index of the mean surface level), 'n_meteorites'.
+        [dict] 'summary' (summarizeClusters), 'props' (arrays per combination), 'weights' (of every run at every
+            elevation, cellWeights), 'index' (run indices), 'maps' and 'example' (figure 21), 'k0' (index of the mean
+            surface level), 'n_meteorites'.
 
     """
 
@@ -1926,6 +2005,7 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
     runs = np.arange(n_all if n_runs is None else min(int(n_runs), n_all))
     tag = '' if n_runs is None else '_first{:d}'.format(len(runs))
     wind_model = windModelFromDirectory(wind_dir, loadAtmosphereSources(mc_dir))
+    done = levelsDone(runs, levels, high_above=high_above, high_every=high_every)
 
     blocks = runBlocks(np.max(data['n_pieces_dark'][runs], axis=1), max_pieces=max_pieces)
     parts = []
@@ -1937,25 +2017,27 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
                 flush=True)
         parts.append(clusterBlock(study, label, block_tag, runs[first:stop], data, inputs, log_rho, atm_model.ht,
             wind_model, out_dir, odf_python, odf_path=odf_path, n_workers=n_workers, nproc=nproc, rerun=rerun,
-            min_crater=min_crater))
+            min_crater=min_crater, done=done[first:stop]))
     res = joinBlocks(parts)
     props, n_meteorites, maps = res['props'], res['n_meteorites'], res['maps']
+    cell_weights = cellWeights(done, weights)
 
     np.savez_compressed(os.path.join(out_dir, 'clusters_{:s}{:s}.npz'.format(label, tag)), index=runs,
-        levels_m=levels, level_weights=weights, n_meteorites=n_meteorites,
+        levels_m=levels, level_weights=weights, done=done, cell_weights=cell_weights, n_meteorites=n_meteorites,
         **{'{:s}_{:s}'.format(q, _key(*key).replace('|', '_')): arr for key, pr in props.items()
             for q, arr in pr.items() if key[:2] == (NOMINAL_COEFF, NOMINAL_SOIL)})
 
     k0 = int(np.argmin(np.abs(levels)))
-    summary = summarizeClusters(props, n_meteorites, weights)
+    summary = summarizeClusters(props, n_meteorites, cell_weights)
     summary.update({'n_runs': int(len(runs)), 'trigger': str(data.get('trigger', 'dyn_pressure')),
         'n_dark_pieces': res['n_dark'], 'n_dark_grain_pieces': res['n_grains'], 'n_dark_climbing': res['n_climbing'],
         'n_runs_dark_climbing': res['runs_climbing'], 'wind': wind_model.sources, 'dark_dh_m': DARK_DH,
         'opendf_path': res['opendf_path'], 'grain_flights': FLIGHTS_SOURCE if res['n_grains'] else None,
-        'min_crater_m': min_crater})
+        'min_crater_m': min_crater, 'high_above_m': high_above, 'high_every': high_every,
+        'n_runs_high': int(np.sum(np.all(done, axis=1)))})
 
-    return {'summary': summary, 'props': props, 'weights': weights, 'index': runs, 'maps': maps,
-        'example': _exampleRun(props, n_meteorites, maps, weights, k0), 'k0': k0, 'n_meteorites': n_meteorites}
+    return {'summary': summary, 'props': props, 'weights': cell_weights, 'index': runs, 'maps': maps,
+        'example': _exampleRun(props, n_meteorites, maps, cell_weights, k0), 'k0': k0, 'n_meteorites': n_meteorites}
 
 ### ###
 
@@ -2037,8 +2119,16 @@ if __name__ == "__main__":
     arg_parser.add_argument('--min-crater', type=float, default=None, help="Craters smaller than this (m) are neither "
         "merged nor counted, their number and mass given apart (for a fit with 10^5 gram grains per run). All by "
         "default.")
+    arg_parser.add_argument('--high-above', type=float, default=None, help="Ground elevations above this (m) are done "
+        "in one run in --high-every only, each counting as the mean over those runs (for a fit with grains of grams, "
+        "the merging takes most of the time at the highest ground, a fraction of a percent of the surface). All the "
+        "runs everywhere by default.")
+    arg_parser.add_argument('--high-every', type=int, default=None, help="See --high-above.")
     arg_parser.add_argument('--out', required=True, help="Output directory.")
     args = arg_parser.parse_args()
+    if ((args.high_above is None) != (args.high_every is None)) or ((args.high_every is not None)
+            and (args.high_every < 1)):
+        arg_parser.error("--high-above and --high-every go together, --high-every at least 1")
 
     study = setupStudy(args.json_path, args.pickle, ht_beg=htBeg(args.ht_beg))
     names = {'dyn_pressure': 'Dynamic pressure', 'energy_per_mass': 'Received energy',
@@ -2049,7 +2139,7 @@ if __name__ == "__main__":
         label, mc_dir = spec.split('|')
         results[names.get(label, label)] = clusterStudy(study, label, mc_dir, args.winds, args.out,
             args.odf_python, odf_path=args.odf_path, n_workers=args.workers, nproc=args.nproc, n_runs=args.n_runs,
-            rerun=args.rerun, min_crater=args.min_crater)
+            rerun=args.rerun, min_crater=args.min_crater, high_above=args.high_above, high_every=args.high_every)
 
     observed = observedClusters(args.neidhart, args.podobnaya)
     summaries = {label: res['summary'] for label, res in results.items()}
