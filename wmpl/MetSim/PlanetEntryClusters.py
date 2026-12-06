@@ -68,10 +68,13 @@ Zenodo 10.5281/zenodo.5760176; 634 clusters, craters of at least 1 m) and Podobn
 
 Outputs (in --out): pieces_<label>.npz (pieces of every run), clusters_cases_<label>.npz and
 clusters_darkflight_<label>.npz (the dark flights of the fragments; those of the grains, flown in minutes, are not
-saved), clusters_<label>.npz (cluster properties per run and ground elevation, nominal C_S and soil),
-table12_crater_clusters.csv / .json and figure 21. A fit with grains of grams has thousands of dark pieces per run,
-which do not fit in memory together for thousands of runs: the runs are then done in blocks (MAX_BLOCK_PIECES), with
-the number of the block in the names of the first three files.
+saved), craters_<label>.npz (the crater results of the runs and their crater maps at the mean surface, used again
+when the study is run again from the same pieces and settings), clusters_<label>.npz (cluster properties per run
+and ground elevation, nominal C_S and soil), table12_crater_clusters.csv / .json and figure 21. A fit with grains of
+grams has thousands of dark pieces per run, which do not fit in memory together for thousands of runs: the runs are
+then done in blocks of at most --max-pieces of them (MAX_BLOCK_PIECES by default; every grain counts, while the
+memory goes with the records of the pieces, of up to hundreds of grains each), with the number of the block in the
+names of the first four files.
 
 References:
     Collins, G. S., Newland, E. L., Schwarz, D., Coleman, M., McMullan, S., Daubar, I. J., Miljkovic, K., Neidhart,
@@ -133,6 +136,7 @@ from wmpl.MetSim.PlanetEntryDarkFlight import rebuildAtmosphere, nominalTemperat
     REGOLITH_NAMES
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MIN_CRATER_SPEED
 from wmpl.MetSim.PlanetEntryDarkFlightFast import flyCasesFast, FLIGHTS_SOURCE
+from wmpl.MetSim.PlanetEntryStudy import fileDigest
 
 
 # Separation coefficients C_S (Collins et al. 2022, equation 9) and the nominal one
@@ -1450,7 +1454,7 @@ def levelParts(n_runs, n_levels, n_workers):
     as processes; otherwise each run is split into as many tasks as it takes to have twice as many tasks as processes
     (at most one per level), every n-th level in one, which spreads the levels where the merging takes long (those
     of the highest ground, where grains still ablating arrive by the hundred thousand) over the tasks. A fit with
-    grains of grams has one run per block (MAX_BLOCK_PIECES). """
+    grains of grams has one run per block with MAX_BLOCK_PIECES. """
 
     if (n_workers <= 1) or (n_runs >= 2*n_workers):
         return [None]
@@ -1881,10 +1885,65 @@ def runBlocks(n_dark, max_pieces=MAX_BLOCK_PIECES):
     return blocks
 
 
+# Counts of a block of runs (clusterBlock), and the arrays of a crater map
+BLOCK_COUNTS = ('n_dark', 'n_grains', 'n_climbing', 'runs_climbing')
+MAP_KEYS = ('x', 'y', 'd', 'dark')
+
+
+def saveBlock(path, part, digest):
+    """ The results of a block of runs (clusterBlock: properties, meteorites, counts, and the crater maps of the runs
+    one after the other) with the digest of what they were made from (see loadBlock, blockMap). """
+
+    maps = part['maps']
+    arrays = {'digest': np.array(digest), 'n_meteorites': part['n_meteorites'],
+        'counts': np.array([part[key] for key in BLOCK_COUNTS], dtype=np.int64),
+        'opendf_path': np.array(part['opendf_path']),
+        'map_sizes': np.array([-1 if m is None else len(m['d']) for m in maps], dtype=np.int64)}
+    for q in MAP_KEYS:
+        arrays['map_' + q] = np.concatenate([np.asarray(m[q]) for m in maps if m is not None]
+            or [np.zeros(0, dtype=bool if q == 'dark' else np.float64)])
+    for key, pr in part['props'].items():
+        for q, arr in pr.items():
+            arrays['props|{:s}|{:s}'.format(_key(*key), q)] = arr
+    np.savez_compressed(path, **arrays)
+
+
+def loadBlock(path, digest):
+    """ The results of a block of runs saved by saveBlock, without the maps (blockMap), or None if there are none or
+    they were made from something else. """
+
+    if not os.path.exists(path):
+        return None
+    with np.load(path, allow_pickle=False) as npz:
+        if str(npz['digest']) != digest:
+            return None
+        part = {'props': {}, 'n_meteorites': npz['n_meteorites'], 'opendf_path': str(npz['opendf_path'])}
+        part.update(zip(BLOCK_COUNTS, (int(c) for c in npz['counts'])))
+        for name in npz.files:
+            if name.startswith('props|'):
+                _, c_s, soil, md, q = name.split('|')
+                part['props'].setdefault((float(c_s), soil, float(md)), {})[q] = npz[name]
+
+    return part
+
+
+def blockMap(path, j):
+    """ The crater map of the j-th run of a block saved by saveBlock (None if it has none). """
+
+    with np.load(path, allow_pickle=False) as npz:
+        sizes = npz['map_sizes']
+        if sizes[j] < 0:
+            return None
+        start = int(np.sum(np.maximum(sizes[:j], 0)))
+
+        return {q: npz['map_' + q][start:start + sizes[j]] for q in MAP_KEYS}
+
+
 def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_model, out_dir, odf_python,
     odf_path=None, n_workers=3, nproc=3, rerun=False, min_crater=None, done=None):
     """ The crater clusters of some runs of a Monte Carlo: their pieces (rerun, or those saved), dark flights and
-    craters.
+    craters. The results are saved in craters_<label><tag>.npz (saveBlock), and used again if made from the same
+    pieces file and settings (a long study can be stopped and run again).
 
     Arguments:
         label, tag: [str] Monte Carlo, and what is added to the names of the files (pieces_<label><tag>.npz, ...).
@@ -1897,15 +1956,31 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
         done: [ndarray] Ground elevations done in each run (levelsDone), all if None.
 
     Return:
-        [dict] 'props', 'n_meteorites' and 'maps' of assembleClusters, 'n_dark', 'n_grains', 'n_climbing' (dark pieces,
+        [dict] 'props' and 'n_meteorites' of assembleClusters, 'n_dark', 'n_grains', 'n_climbing' (dark pieces,
             those that are grains, those climbing at the hand-over), 'runs_climbing' (runs with some of the latter),
-            'opendf_path'.
+            'opendf_path', 'craters_path' (the saved results, with the crater maps, see blockMap).
 
     """
 
     levels, seed = data['levels_m'], int(data['seed'])
+    k0 = int(np.argmin(np.abs(levels)))
+    combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
+    done = np.ones((len(runs), len(levels)), dtype=bool) if done is None else np.asarray(done, dtype=bool)
 
     pieces_path = os.path.join(out_dir, 'pieces_{:s}{:s}.npz'.format(label, tag))
+    craters_path = os.path.join(out_dir, 'craters_{:s}{:s}.npz'.format(label, tag))
+
+    def _digest():
+        return casesDigest({'runs': np.asarray(runs, dtype=np.int64), 'done': done, 'levels': levels},
+            pieces=fileDigest(pieces_path), combos=combos, min_crater=min_crater, seed=seed, map_level=k0)
+
+    if (not rerun) and os.path.exists(pieces_path):
+        saved = loadBlock(craters_path, _digest())
+        if saved is not None:
+            print("  Craters of runs {:d} to {:d}: saved".format(int(runs[0]), int(runs[-1])), flush=True)
+            saved['craters_path'] = craters_path
+            return saved
+
     if rerun or not os.path.exists(pieces_path):
         pieces = rerunPieces(study, data, inputs, log_rho, atm_ht, n_workers=n_workers, runs=runs)
         savePieces(pieces_path, pieces)
@@ -1948,25 +2023,27 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
             del flights
     dark['climbing'] = climbing
 
-    k0 = int(np.argmin(np.abs(levels)))
-    combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
     props, n_meteorites, maps = assembleClusters(pieces, dark, levels, seed, combos, map_level=k0,
         n_workers=n_workers, min_crater=min_crater, done=done)
 
-    return {'props': props, 'n_meteorites': n_meteorites, 'maps': maps, 'n_dark': len(cases['index']),
+    part = {'props': props, 'n_meteorites': n_meteorites, 'maps': maps, 'n_dark': len(cases['index']),
         'n_grains': int(np.sum(grain)), 'n_climbing': int(np.sum(climbing)),
         'runs_climbing': len(np.unique(np.asarray(cases['piece_run'])[climbing])),
         'opendf_path': str(dark['opendf_path'])}
+    saveBlock(craters_path, part, _digest())
+    del part['maps']
+    part['craters_path'] = craters_path
+
+    return part
 
 
 def joinBlocks(parts):
-    """ The results of the blocks of runs (clusterBlock) together, as those of one block. """
+    """ The results of the blocks of runs (clusterBlock) together, as those of one block (without the maps). """
 
     out = {'props': {key: {q: np.concatenate([part['props'][key][q] for part in parts]) for q in pr}
         for key, pr in parts[0]['props'].items()},
-        'n_meteorites': np.concatenate([part['n_meteorites'] for part in parts]),
-        'maps': [m for part in parts for m in part['maps']]}
-    for key in ('n_dark', 'n_grains', 'n_climbing', 'runs_climbing'):
+        'n_meteorites': np.concatenate([part['n_meteorites'] for part in parts])}
+    for key in BLOCK_COUNTS:
         out[key] = sum(part[key] for part in parts)
 
     # The flights of the fragments, if a block has any
@@ -1986,8 +2063,9 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
 
     Return:
         [dict] 'summary' (summarizeClusters), 'props' (arrays per combination), 'weights' (of every run at every
-            elevation, cellWeights), 'index' (run indices), 'maps' and 'example' (figure 21), 'k0' (index of the mean
-            surface level), 'n_meteorites'.
+            elevation, cellWeights), 'index' (run indices), 'example' (the run of the map of figure 21) and 'maps'
+            ({example: its crater map}; those of all the runs are in the craters_<label><tag>.npz of their block),
+            'k0' (index of the mean surface level), 'n_meteorites'.
 
     """
 
@@ -2019,7 +2097,7 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
             wind_model, out_dir, odf_python, odf_path=odf_path, n_workers=n_workers, nproc=nproc, rerun=rerun,
             min_crater=min_crater, done=done[first:stop]))
     res = joinBlocks(parts)
-    props, n_meteorites, maps = res['props'], res['n_meteorites'], res['maps']
+    props, n_meteorites = res['props'], res['n_meteorites']
     cell_weights = cellWeights(done, weights)
 
     np.savez_compressed(os.path.join(out_dir, 'clusters_{:s}{:s}.npz'.format(label, tag)), index=runs,
@@ -2036,8 +2114,15 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
         'min_crater_m': min_crater, 'high_above_m': high_above, 'high_every': high_every,
         'n_runs_high': int(np.sum(np.all(done, axis=1)))})
 
+    # The crater map of the example run, from the saved results of its block
+    example = _exampleRun(props, n_meteorites, None, cell_weights, k0)
+    maps = {}
+    if example is not None:
+        b = next(b for b, (first, stop) in enumerate(blocks) if first <= example < stop)
+        maps[example] = blockMap(parts[b]['craters_path'], example - blocks[b][0])
+
     return {'summary': summary, 'props': props, 'weights': cell_weights, 'index': runs, 'maps': maps,
-        'example': _exampleRun(props, n_meteorites, maps, cell_weights, k0), 'k0': k0, 'n_meteorites': n_meteorites}
+        'example': example, 'k0': k0, 'n_meteorites': n_meteorites}
 
 ### ###
 
@@ -2124,6 +2209,9 @@ if __name__ == "__main__":
         "the merging takes most of the time at the highest ground, a fraction of a percent of the surface). All the "
         "runs everywhere by default.")
     arg_parser.add_argument('--high-every', type=int, default=None, help="See --high-above.")
+    arg_parser.add_argument('--max-pieces', type=int, default=MAX_BLOCK_PIECES, help="Most dark pieces of the runs of "
+        "a block, every grain counted (default %(default)s); the memory goes with the records of the pieces, of up "
+        "to hundreds of grains each for a fit with grains of grams.")
     arg_parser.add_argument('--out', required=True, help="Output directory.")
     args = arg_parser.parse_args()
     if ((args.high_above is None) != (args.high_every is None)) or ((args.high_every is not None)
@@ -2139,7 +2227,8 @@ if __name__ == "__main__":
         label, mc_dir = spec.split('|')
         results[names.get(label, label)] = clusterStudy(study, label, mc_dir, args.winds, args.out,
             args.odf_python, odf_path=args.odf_path, n_workers=args.workers, nproc=args.nproc, n_runs=args.n_runs,
-            rerun=args.rerun, min_crater=args.min_crater, high_above=args.high_above, high_every=args.high_every)
+            rerun=args.rerun, max_pieces=args.max_pieces, min_crater=args.min_crater, high_above=args.high_above,
+            high_every=args.high_every)
 
     observed = observedClusters(args.neidhart, args.podobnaya)
     summaries = {label: res['summary'] for label, res in results.items()}

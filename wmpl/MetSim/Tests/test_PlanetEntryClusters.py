@@ -17,6 +17,7 @@ from wmpl.MetSim.PlanetEntryClusters import separationKicks, kickHistory, displa
     runsWithPieces, WIND_FREE_ABOVE, FLIGHTS_SOURCE
 from wmpl.MetSim.PlanetEntryClusters import levelParts
 from wmpl.MetSim.PlanetEntryClusters import levelsDone, cellWeights, summarizeClusters
+from wmpl.MetSim.PlanetEntryClusters import saveBlock, loadBlock, blockMap
 from wmpl.MetSim.PlanetEntryMonteCarlo import weightedQuantiles
 from wmpl.MetSim.PlanetEntryCratersCy import mergeOverlapping
 from wmpl.MetSim.PlanetEntryDarkFlightODF import windSpeedDirection
@@ -580,8 +581,7 @@ def test_assembly_in_several_processes():
     for key in one[0]:
         for q in one[0][key]:
             assert np.array_equal(one[0][key][q], joined['props'][key][q], equal_nan=True), (key, q)
-    assert np.array_equal(one[1], joined['n_meteorites'])
-    assert all(np.array_equal(a['x'], b['x']) for a, b in zip(one[2], joined['maps'])) and len(joined['maps']) == 3
+    assert np.array_equal(one[1], joined['n_meteorites']) and ('maps' not in joined)
     assert [joined[key] for key in ('n_dark', 'n_grains', 'n_climbing', 'runs_climbing')] == [3, 4, 2, 2]
     assert joined['opendf_path'] == 'opendf'
     assert joinBlocks(parts[:1])['opendf_path'] == FLIGHTS_SOURCE
@@ -1068,10 +1068,9 @@ def test_summary_of_the_highest_ground_done_in_one_run_in_k():
     assert np.isclose(c_ref['cluster']['se'], np.std(per_run, ddof=1)/math.sqrt(12), rtol=1e-12, atol=0)
 
 
-def test_assembly_of_the_levels_done():
-    """ The runs done at some ground elevations only: not a number and no meteorites at the others (no map if its
-    level is not done), and at theirs what the runs done everywhere give, in the order of the runs, in one process
-    or several (the runs done at the most elevations first, the levels shared among the tasks). """
+def _threeRunsOfEveryKind():
+    """ Three runs of _everyKindOfPiece (indices 4 to 6, so with their own separation azimuths), their dark flights
+    one after the other, and the levels. """
 
     pieces, darks = [], []
     for index in (4, 5, 6):
@@ -1079,7 +1078,16 @@ def test_assembly_of_the_levels_done():
         p['index'] = index
         pieces.append(p)
         darks.append(dark_res)
-    dark = {key: np.concatenate([res[key] for res in darks]) for key in darks[0]}
+
+    return pieces, {key: np.concatenate([res[key] for res in darks]) for key in darks[0]}, levels
+
+
+def test_assembly_of_the_levels_done():
+    """ The runs done at some ground elevations only: not a number and no meteorites at the others (no map if its
+    level is not done), and at theirs what the runs done everywhere give, in the order of the runs, in one process
+    or several (the runs done at the most elevations first, the levels shared among the tasks). """
+
+    pieces, dark, levels = _threeRunsOfEveryKind()
     combos = [(0.0, 'collins2022'), (1.5, 'collins2022')]
     done = np.array([[True, True, False], [True, True, True], [False, False, True]])
 
@@ -1096,6 +1104,42 @@ def test_assembly_of_the_levels_done():
         assert np.all(full[1] == 1)
         assert all(np.array_equal(maps[j][q], full[2][j][q]) for j in (0, 1) for q in ('x', 'y', 'd', 'dark'))
         assert maps[2] is None
+
+
+def test_saved_block_of_runs():
+    """ The results of a block of runs saved and read back: the same properties (of every combination, C_S of 0.13
+    too), meteorites and counts, and the crater map of each run (none where its level was not done, also before
+    others); nothing if not saved, or saved from something else. """
+
+    pieces, dark, levels = _threeRunsOfEveryKind()
+    done = np.array([[True, False, True], [True, True, True], [False, True, False]])
+    props, n_meteorites, maps = assembleClusters(pieces, dark, levels, 9, [(0.13, 'collins2022'), (1.5, 'collins2022'),
+        (1.5, 'kite2014')], map_level=1, done=done)
+    assert (maps[0] is None) and (len(maps[1]['d']) > 1) and (len(maps[2]['d']) > 1)
+    part = {'props': props, 'n_meteorites': n_meteorites, 'maps': maps, 'n_dark': 27, 'n_grains': 9, 'n_climbing': 3,
+        'runs_climbing': 2, 'opendf_path': 'opendf'}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'craters.npz')
+        assert loadBlock(path, 'one') is None
+        saveBlock(path, part, 'one')
+        assert loadBlock(path, 'two') is None
+
+        saved = loadBlock(path, 'one')
+        assert set(saved['props']) == set(props) and (0.13, 'collins2022', 0.5) in saved['props']
+        for key in props:
+            assert set(saved['props'][key]) == set(props[key])
+            for q in props[key]:
+                assert np.array_equal(saved['props'][key][q], props[key][q], equal_nan=True), (key, q)
+        assert np.array_equal(saved['n_meteorites'], n_meteorites) and ('maps' not in saved)
+        assert [saved[key] for key in ('n_dark', 'n_grains', 'n_climbing', 'runs_climbing', 'opendf_path')] \
+            == [27, 9, 3, 2, 'opendf']
+
+        assert blockMap(path, 0) is None
+        for j in (1, 2):
+            crater_map = blockMap(path, j)
+            assert all(np.array_equal(crater_map[q], maps[j][q]) and (crater_map[q].dtype == maps[j][q].dtype)
+                for q in ('x', 'y', 'd', 'dark')), j
 
 
 def test_saved_dark_flights_are_used_only_for_their_cases():
@@ -1192,6 +1236,7 @@ if __name__ == "__main__":
     test_highest_ground_done_in_one_run_in_k()
     test_summary_of_the_highest_ground_done_in_one_run_in_k()
     test_assembly_of_the_levels_done()
+    test_saved_block_of_runs()
     test_saved_dark_flights_are_used_only_for_their_cases()
     test_grain_pieces_need_their_birth()
     test_cases_digest_tells_other_cases()
