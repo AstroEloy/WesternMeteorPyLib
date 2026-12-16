@@ -1,6 +1,7 @@
 """ Sensitivity of a PlanetEntry study to what triggers the fragmentation events. Every event of the Earth fit is
-performed on the planet when a quantity of the main fragment reaches the value it had on Earth when the event
-happened. The quantities (see MetSimErosion.applyFragmentationEntries):
+performed on the planet when a quantity of the fragment it applies to (the main fragment, or for an event with a
+parent the fragments made by the parent event) reaches the value it had on Earth when the event happened. The
+quantities (see MetSimErosion.applyFragmentationEntries):
 
     - dyn_pressure: the dynamic pressure rho_atm*v^2 (the nominal choice). It peaks and then falls as the body
       slows down, so events whose value is above the peak never happen;
@@ -15,13 +16,14 @@ happened. The quantities (see MetSimErosion.applyFragmentationEntries):
 The engine can also trigger on the atmosphere density ('density'), but that is a height mapping that ignores the
 speed and the state of the body, not a physical mechanism, so it is not compared here.
 
-Figures (Earth in blue, planet in red, one line style and marker per trigger):
+Figures (Earth in blue, planet in red, one line style and marker per trigger; the dynamic pressure and the
+received energy per unit mass, the energy per unit area giving the same events):
     17. Heights of the events on Earth and on the planet for every trigger, and the received energy per unit mass
         against height.
     18. Light curves, main-fragment mass and speed against height for every trigger (nominal speed and angle).
-    19. Entry angle sweep for every trigger: events performed, surface reached still ablating, arrival speed and
-        mass at the mean surface.
-Table 9 (CSV): every trigger at the three encounter speeds.
+    19. Entry angle sweep for every trigger: entries performed above the mean surface, surface reached still
+        ablating, arrival speed and mass at the mean surface.
+Table 9 (CSV): the triggers of the figures at the three encounter speeds (all the triggers in its JSON).
 Table 10 (CSV, JSON): the nominal run for each trigger against the Earth reference, with the change relative to
 the Earth (percent; magnitudes and event counts as differences); --table10-only makes only this table.
 
@@ -49,11 +51,13 @@ import matplotlib.pyplot as plt
 
 import wmpl.MetSim.MetSimErosion as MetSimErosion
 from wmpl.MetSim.PlanetEntry import setupStudy, planetConstants, runSim, entrySpeed, coverLimits, visibleHeights, \
-    movableText
+    movableText, areaFractionAbove
 from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 
-# Triggers compared
+# Triggers compared, and those of the figures and tables (the energy per unit area performs every event where the
+#   energy per unit mass does, see the module description)
 TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area')
+TRIGGERS_SHOWN = ('dyn_pressure', 'energy_per_mass')
 from wmpl.MetSim.PlanetEntryFigures import _setStyle, _panelLabel, _save, _bottomKm, _sweepRow, \
     COLOR_EARTH, COLOR_PLANET, COLOR_OBS, COLOR_MUTED
 
@@ -145,7 +149,7 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     n_entries = len(entries_e)
     bottom = _bottomKm(study)
     top_event = max([e.fragmentation_height/1000 for e in entries_e if e.done], default=0.0)
-    nominal_runs = [res_e] + [runs[trigger]['nominal'] for trigger in TRIGGERS]
+    nominal_runs = [res_e] + [runs[trigger]['nominal'] for trigger in TRIGGERS_SHOWN]
     top_visible = max(np.max(visibleHeights(res, faint=study.mag_beg), initial=0) for res in nominal_runs)
 
 
@@ -156,23 +160,26 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     y = np.arange(n_entries)
     ax.scatter([e.fragmentation_height/1000 if e.done else np.nan for e in entries_e], y, color=COLOR_EARTH, s=36,
         zorder=3, label='Earth')
-    offsets = np.linspace(-0.27, 0.27, len(TRIGGERS))
-    not_reached = np.zeros((len(TRIGGERS), n_entries), dtype=bool)
-    for k, trigger in enumerate(TRIGGERS):
+    offsets = np.linspace(-0.2, 0.2, len(TRIGGERS_SHOWN))
+    hts = np.zeros((len(TRIGGERS_SHOWN), n_entries))
+    for k, trigger in enumerate(TRIGGERS_SHOWN):
         entries_p = runs[trigger]['nominal'].const.fragmentation_entries
-        hts = np.array([e.fragmentation_height/1000 if e.done else np.nan for e in entries_p])
-        ax.scatter(hts, y + offsets[k], color=COLOR_PLANET, marker=TRIGGER_STYLES[trigger]['marker'], s=30,
+        hts[k] = [e.fragmentation_height/1000 if e.done else np.nan for e in entries_p]
+        ax.scatter(hts[k], y + offsets[k], color=COLOR_PLANET, marker=TRIGGER_STYLES[trigger]['marker'], s=30,
             facecolor='white' if k%2 else COLOR_PLANET, linewidth=1.2, zorder=3,
             label='{:s}: {:s}'.format(planet, TRIGGER_LABELS[trigger].lower()))
-        not_reached[k] = ~np.isfinite(hts)
+    not_reached = ~np.isfinite(hts)
     ax.axvspan(study.terrain['band_m'][0]/1000, study.terrain['band_m'][1]/1000, color=COLOR_MUTED, alpha=0.15,
         linewidth=0)
     ax.axvline(0, color=COLOR_OBS, linewidth=1.0)
+
+    # The events not reached, labelled right of the markers of the triggers which reach them
     for j in range(n_entries):
         rows = [0.0] if np.all(not_reached[:, j]) else offsets[not_reached[:, j]]
+        right = np.nanmax(np.r_[hts[:, j], bottom])
         for dy in rows:
-            movableText(ax, [(0.6, y[j] + dy, 'left', 'center'), (bottom + 1.0, y[j] + dy, 'left', 'center')],
-                'not reached', fontsize=7, color=COLOR_OBS)
+            movableText(ax, [(max(0.6, right + 1.2), y[j] + dy, 'left', 'center'), (0.6, y[j] + dy, 'left',
+                'center'), (bottom + 1.0, y[j] + dy, 'left', 'center')], 'not reached', fontsize=7, color=COLOR_OBS)
     ax.set_yticks(y)
     ax.set_yticklabels(['{:d} {:s}'.format(i, e.frag_type) for i, e in enumerate(entries_e)])
     ax.set_ylim(*coverLimits(ax.get_ylim(), [-0.5, n_entries - 0.5]))
@@ -183,28 +190,41 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     ax.legend(loc='lower right', fontsize=7.5)
     _panelLabel(ax, 'a')
 
+    # The events at the received energy of their own fragment: an event with a parent (a diamond) is off the
+    #   curve of the main fragment
+    def _events(entries, color, marker, filled):
+        done = [e for e in entries if e.done]
+        child = np.array([getattr(e, 'parent', None) is not None for e in done], dtype=bool)
+        energy = np.array([e.energy_per_mass/1e6 for e in done])
+        ht = np.array([e.fragmentation_height/1000 for e in done])
+        for sel, mark in ((~child, marker), (child, 'D')):
+            ax.scatter(energy[sel], ht[sel], color=color, marker=mark, s=22 if mark != 'D' else 18, zorder=3,
+                facecolor=color if filled else 'white', linewidth=1.0)
+        return list(energy)
+
     ax = axes[1]
     ht_e, _, em_e = receivedEnergy(res_e)
     ax.plot(em_e/1e6, ht_e/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth')
-    done_e = [e for e in entries_e if e.done]
-    ax.scatter([e.energy_per_mass/1e6 for e in done_e], [e.fragmentation_height/1000 for e in done_e],
-        color=COLOR_EARTH, s=22, zorder=3)
-    for trigger in ('dyn_pressure', 'energy_per_mass'):
+    energies = _events(entries_e, COLOR_EARTH, 'o', True)
+    for trigger in TRIGGERS_SHOWN:
         res = runs[trigger]['nominal']
         ht_p, _, em_p = receivedEnergy(res)
         ax.plot(em_p/1e6, ht_p/1000, color=COLOR_PLANET, linestyle=TRIGGER_STYLES[trigger]['linestyle'],
             linewidth=1.6, label='{:s}, {:s} trigger'.format(planet, TRIGGER_LABELS[trigger].lower()))
-        done = [e for e in res.const.fragmentation_entries if e.done]
-        ax.scatter([e.energy_per_mass/1e6 for e in done], [e.fragmentation_height/1000 for e in done],
-            color=COLOR_PLANET, marker=TRIGGER_STYLES[trigger]['marker'], s=22, zorder=3,
-            facecolor='white' if trigger != 'dyn_pressure' else COLOR_PLANET)
+        energies += _events(res.const.fragmentation_entries, COLOR_PLANET, TRIGGER_STYLES[trigger]['marker'],
+            trigger == 'dyn_pressure')
+    if any(getattr(e, 'parent', None) is not None for e in entries_e if e.done):
+        ax.scatter([], [], marker='D', s=18, color=COLOR_OBS, facecolor='white', linewidth=1.0,
+            label='Fragmentation of a fragment (its own energy)')
     ax.axhspan(study.terrain['band_m'][0]/1000, study.terrain['band_m'][1]/1000, color=COLOR_MUTED, alpha=0.15,
         linewidth=0)
     ax.axhline(0, color=COLOR_OBS, linewidth=1.0)
     ax.set_xscale('log')
-    ax.set_xlim(0.1, None)
+    # From 0.1 MJ/kg, or lower so that no event sits on the axis
+    positive = [energy for energy in energies if energy > 0] or [0.1]
+    ax.set_xlim(min(0.1, min(positive)/3), None)
     ax.set_ylim(*coverLimits((bottom, 80), [top_event], margin=5))
-    ax.set_xlabel('Aerodynamic energy received per unit mass (MJ/kg)')
+    ax.set_xlabel('Aerodynamic energy received per unit mass (MJ/kg), lines: main fragment')
     ax.set_ylabel('Height (km)')
     ax.legend(loc='upper right', fontsize=8)
     _panelLabel(ax, 'b')
@@ -216,12 +236,19 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
     ### 18. Nominal runs for every trigger ###
     fig, axes = plt.subplots(1, 3, figsize=(15, 5.2))
 
+    # The leading fragment down to its first contact with the bottom, as in PlanetEntry.trackToLowest (the next
+    #   leading fragment is higher up, which would draw the track backwards)
     def _track(res, attr):
         ht = np.asarray(res.leading_frag_height_arr if attr != 'main_mass_arr' else res.main_height_arr,
             dtype=np.float64)
         val = np.asarray(getattr(res, attr), dtype=np.float64)
         ok = np.isfinite(ht) & np.isfinite(val)
-        return ht[ok]/1000, val[ok]
+        ht, val = ht[ok], val[ok]
+        if attr != 'main_mass_arr':
+            bottom = np.flatnonzero(ht <= res.const.h_kill)
+            k = (int(bottom[0]) if len(bottom) else int(np.argmin(ht))) + 1
+            ht, val = ht[:k], val[:k]
+        return ht/1000, val
 
     panels = [
         ('abs_magnitude', 'Absolute magnitude', lambda v: v),
@@ -232,7 +259,7 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
         ax = axes[k]
         ht, val = _track(res_e, attr)
         ax.plot(conv(val), ht, color=COLOR_EARTH, linewidth=1.6, label='Earth')
-        for trigger in TRIGGERS:
+        for trigger in TRIGGERS_SHOWN:
             ht, val = _track(runs[trigger]['nominal'], attr)
             ax.plot(conv(val), ht, color=COLOR_PLANET, linestyle=TRIGGER_STYLES[trigger]['linestyle'],
                 linewidth=1.5, label='{:s}: {:s}'.format(planet, TRIGGER_LABELS[trigger].lower()))
@@ -263,6 +290,8 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
         for row in sweep[trigger]:
             if key == 'surface':
                 out.append(100*row['surface_fraction_arrives_ablating'])
+            elif key == 'bound':
+                out.append(row['surface_fraction_is_lower_bound'])
             elif key in ('velocity_kms', 'mass_kg'):
                 out.append(np.nan if row['arrival_mean'] is None else row['arrival_mean'][key])
             else:
@@ -270,25 +299,38 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
         return np.array(out, dtype=np.float64)
 
     specs = [
-        ('n_fragmentations', 'Fragmentation events performed'),
+        ('n_entries_performed_above_mean_surface', 'Entries performed above the mean surface'),
         ('surface', 'Surface reached still ablating (%)'),
         ('velocity_kms', 'Arrival speed at the mean surface (km/s)'),
         ('mass_kg', 'Arrival mass at the mean surface (kg)'),
         ]
     for k, (key, ylabel) in enumerate(specs):
         ax = axes[k]
-        for trigger in TRIGGERS:
+        for trigger in TRIGGERS_SHOWN:
             ax.plot(zenith_grid, _series(trigger, key), color=COLOR_PLANET,
                 linestyle=TRIGGER_STYLES[trigger]['linestyle'], marker=TRIGGER_STYLES[trigger]['marker'],
                 markersize=4, markerfacecolor='white', linewidth=1.4, label=TRIGGER_LABELS[trigger])
         ax.axvline(z_nom, color=COLOR_OBS, linestyle=':', linewidth=1.0)
         ax.set_xlabel('Zenith angle at {:.0f} km (deg)'.format(study.h_init/1000))
         ax.set_ylabel(ylabel)
-        if key == 'n_fragmentations':
+        if key == 'n_entries_performed_above_mean_surface':
             ax.set_ylim(-0.5, n_entries + 0.5)
             ax.legend(loc='lower left', fontsize=7.5)
+
+        # The surface fraction is a lower bound (an arrow up) where the main fragment is still ablating at the
+        #   lowest ground: at most the surface above it
         if key == 'surface':
-            ax.set_ylim(0, 100)
+            for trigger in TRIGGERS_SHOWN:
+                bound = _series(trigger, 'bound').astype(bool)
+                ax.scatter(zenith_grid[bound], _series(trigger, key)[bound], marker='^', s=26, color=COLOR_PLANET,
+                    zorder=4)
+            cap = 100*areaFractionAbove(study.terrain['hypsometry'], study.terrain['band_m'][0])
+            ax.axhline(cap, color=COLOR_MUTED, linewidth=0.9, linestyle='--',
+                label='Surface above the lowest ground ({:.1f}%)'.format(cap))
+            ax.scatter([], [], marker='^', s=26, color=COLOR_PLANET, label='At least (still ablating\nat the '
+                'lowest ground)')
+            ax.legend(loc='lower left', fontsize=7.5)
+            ax.set_ylim(0, 102)
         _panelLabel(ax, 'abcd'[k])
 
     fig.tight_layout()
@@ -296,8 +338,8 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
 
 
     ### Table 9 ###
-    from wmpl.MetSim.PlanetEntry import runSummary, arrivalStates, areaFractionAbove
-    from wmpl.MetSim.PlanetEntryFigures import mainEnd
+    from wmpl.MetSim.PlanetEntry import runSummary, arrivalStates
+    from wmpl.MetSim.PlanetEntryFigures import mainEnd, entriesPerformed
 
     rows = []
     for trigger in TRIGGERS:
@@ -309,11 +351,13 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
             arrives = at_mean['fate'] == 'arrives ablating'
             ht_end = study.terrain['band_m'][0] if end['ablation_end_km'] is None else end['ablation_end_km']*1000
             entries = res.const.fragmentation_entries
+            n_lowest, n_mean = entriesPerformed(res)
             rows.append({
                 'trigger': trigger,
                 'speed': key,
                 'v_entry_kms': round(res.const.v_init/1000, 2),
-                'n_fragmentations': int(sum(e.done for e in entries)),
+                'n_entries_performed_to_lowest_ground': n_lowest,
+                'n_entries_performed_above_mean_surface': n_mean,
                 'event_heights_km': ' '.join('{:.1f}'.format(e.fragmentation_height/1000) if e.done else '-'
                     for e in entries),
                 'begin_ht_km': round(summ['begin_ht_km'], 2),
@@ -322,14 +366,15 @@ def makeTriggerFigures(study, out_dir, zenith_grid=None):
                 'main_mass_mean_surface_kg': round(at_mean['mass_kg'], 3) if arrives else None,
                 'main_velocity_mean_surface_kms': round(at_mean['velocity_kms'], 2) if arrives else None,
                 'main_ablation_end_km': None if end['ablation_end_km'] is None else round(end['ablation_end_km'], 2),
-                'main_final_mass_kg': round(at_mean['mass_kg'] if arrives else end['mass_kg'], 3),
+                'main_ablation_end_mass_kg': None if end['ablation_end_km'] is None else round(end['mass_kg'], 3),
                 'surface_fraction_arrives_ablating': round(areaFractionAbove(study.terrain['hypsometry'], ht_end), 3),
+                'surface_fraction_is_lower_bound': end['ablation_end_km'] is None,
                 })
 
     with open(os.path.join(out_dir, 'table9_trigger_comparison.csv'), 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows([row for row in rows if row['trigger'] in TRIGGERS_SHOWN])
 
     sweep_out = {trigger: [{k: v for k, v in row.items() if not isinstance(v, dict)} for row in sweep[trigger]]
         for trigger in TRIGGERS}
@@ -355,11 +400,12 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
     """ Table 10: the nominal run on the planet (observed zenith angle, nominal speed) for each trigger against the
     Earth reference, with the change relative to the Earth. The main mass is taken where its luminous flight ends:
     on Earth where its ablation ends, on the planet at the mean surface if it arrives still ablating (else where its
-    ablation ends). Magnitudes change in magnitudes, counts in events, the heights that can be below the mean surface
-    in km, the rest in percent. """
+    ablation ends). Magnitudes change in magnitudes, counts in entries, the heights that can be below the mean
+    surface in km, the rest in percent (and as a ratio above +1000%). A value which is a bound, or a caveat, is in
+    the note column, with '<=' or '>=' before the value and its change for a bound. """
 
-    from wmpl.MetSim.PlanetEntry import runSummary, arrivalStates, areaFractionAbove
-    from wmpl.MetSim.PlanetEntryFigures import mainEnd
+    from wmpl.MetSim.PlanetEntry import runSummary, arrivalStates
+    from wmpl.MetSim.PlanetEntryFigures import mainEnd, entriesPerformed
     from wmpl.MetSim.PlanetEntryMonteCarlo import singleRunDeposition, energyNumbers, terrainLevels
 
     def _numbers(res, const, levels=None, weights=None):
@@ -373,6 +419,8 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
         dep = singleRunDeposition(const, ground=0.0, levels=levels, level_weights=weights)
         low = energyNumbers(dep['dep_bottom_m'], dep['dep_energy_MJ'], dep['entry_energy_MJ'])
         ht_end = study.terrain['band_m'][0] if end['ablation_end_km'] is None else end['ablation_end_km']*1000
+        n_lowest, n_mean = entriesPerformed(res)
+        bottom = res.const.h_kill/1000
         return {
             'v_entry_kms': const.v_init/1000,
             'entry_energy_MJ': dep['entry_energy_MJ'],
@@ -382,7 +430,8 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
             'end_ht_km': summ['end_ht_km'],
             'luminous_duration_s': summ['luminous_duration_s'],
             'max_main_dyn_pressure_kPa': summ['max_main_dyn_pressure_kPa'],
-            'n_fragmentations': int(sum(e.done for e in res.const.fragmentation_entries)),
+            'n_fragmentations': n_lowest,
+            'n_entries_above_mean_surface': n_mean,
             'main_ablation_end_km': None if end['ablation_end_km'] is None else end['ablation_end_km'],
             'main_mass_kg': main['mass_kg'],
             'main_velocity_kms': main['velocity_kms'],
@@ -391,6 +440,15 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
             'energy_below_20km_MJ': float(low['energy_below_20km_MJ'][0]),
             'surface_arrives_ablating_pct': None if levels is None else
                 100*areaFractionAbove(study.terrain['hypsometry'], ht_end),
+
+            # The values that are bounds, at the bottom of the simulation (the lowest ground on the planet)
+            'luminous_at_lowest_ground': bool(summ['luminous_at_bottom']),
+            'peak_at_lowest_ground': bool(summ['peak_ht_km'] < bottom + 0.05),
+            'max_main_dyn_pressure_ht_km': summ['max_main_dyn_pressure_ht_km'],
+            'max_main_dyn_pressure_at_lowest_ground': bool(summ['max_main_dyn_pressure_ht_km'] < bottom + 0.05),
+            'main_at_mean_surface': main is not end,
+            'surface_arrives_ablating_is_lower_bound': (levels is not None) and (end['ablation_end_km'] is None),
+            'half_energy_reached': bool(np.sum(dep['dep_energy_MJ']) >= 0.5*dep['entry_energy_MJ']),
             }
 
     earth = _numbers(study.results_earth, study.const_earth)
@@ -402,6 +460,13 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
             res = runSim(const)
         planet[trigger] = _numbers(res, const, levels=levels, weights=weights)
 
+    # Where the main mass is taken on the planet
+    name = study.planet['name']
+    if all(planet[trigger]['main_at_mean_surface'] for trigger in triggers):
+        where = 'at the mean surface'
+    else:
+        where = 'at the mean surface, or where its ablation ends above it'
+
     labels = [
         ('v_entry_kms', 'Entry speed (km/s)', 'pct'),
         ('entry_energy_MJ', 'Entry kinetic energy (MJ)', 'pct'),
@@ -411,15 +476,39 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
         ('end_ht_km', 'End of the luminous path (km)', 'km'),
         ('luminous_duration_s', 'Luminous duration (s)', 'pct'),
         ('max_main_dyn_pressure_kPa', 'Maximum dynamic pressure of the main fragment (kPa)', 'pct'),
-        ('n_fragmentations', 'Fragmentation events performed', 'count'),
+        ('n_fragmentations', 'Fragmentation entries performed (M entries included), down to the lowest ground',
+            'count'),
+        ('n_entries_above_mean_surface', 'Fragmentation entries performed above the mean surface', 'count'),
         ('main_ablation_end_km', 'Height where the main fragment stops ablating (km)', 'km'),
-        ('main_mass_kg', 'Main mass at the end of its luminous flight (kg)', 'pct'),
-        ('main_velocity_kms', 'Its speed (km/s)', 'pct'),
-        ('main_energy_MJ', 'Its kinetic energy (MJ)', 'pct'),
+        ('main_mass_kg', 'Main mass (kg): on Earth where its ablation ends, on {:s} {:s}'.format(name, where),
+            'pct'),
+        ('main_velocity_kms', 'Its speed there (km/s)', 'pct'),
+        ('main_energy_MJ', 'Its kinetic energy there (MJ)', 'pct'),
         ('half_energy_ht_km', 'Height below which half the entry energy goes to the air (km)', 'pct'),
         ('energy_below_20km_MJ', 'Energy given to the air below 20 km (MJ)', 'pct'),
         ('surface_arrives_ablating_pct', 'Share of the surface reached still ablating (%)', 'none'),
         ]
+
+    # Bounds and caveats of a value: (prefix of the value and its change, note), for the Earth or a trigger
+    bottom_note = 'at the lowest ground simulated ({:.2f} km)'.format(study.terrain['band_m'][0]/1000)
+
+    def _bound(key, num):
+        if key in ('peak_abs_mag', 'peak_ht_km') and num['peak_at_lowest_ground']:
+            return '', 'peak ' + bottom_note + ': it can be brighter and lower over lower terrain'
+        if key == 'end_ht_km' and num['luminous_at_lowest_ground']:
+            return '<=', 'still luminous ' + bottom_note
+        if key == 'luminous_duration_s' and num['luminous_at_lowest_ground']:
+            return '>=', 'still luminous ' + bottom_note
+        if key == 'max_main_dyn_pressure_kPa' and num['max_main_dyn_pressure_at_lowest_ground']:
+            return '', 'reached ' + bottom_note
+        if key == 'main_ablation_end_km' and num['surface_arrives_ablating_is_lower_bound']:
+            return '', 'none: still ablating ' + bottom_note
+        if key == 'surface_arrives_ablating_pct' and num['surface_arrives_ablating_is_lower_bound']:
+            return '>=', 'still ablating ' + bottom_note + ', the surface above it'
+        if key == 'half_energy_ht_km' and not num['half_energy_reached']:
+            return '', 'not reached: less than half the entry energy goes to the air (the value is the top of ' \
+                'the deposition profile)'
+        return '', ''
 
     def _change(e, p, kind):
         if (e is None) or (p is None) or (kind == 'none'):
@@ -431,20 +520,42 @@ def earthMarsChanges(study, out_dir, triggers=('dyn_pressure', 'energy_per_mass'
         return None if e == 0 else 100*(p - e)/abs(e)
 
     rows = []
+    prefixes = []
     for key, label, kind in labels:
         row = {'quantity': label, 'earth': earth[key]}
+        prefix = {'earth': _bound(key, earth)[0]}
+        notes = ['Earth: ' + _bound(key, earth)[1]] if _bound(key, earth)[1] else []
         for trigger in triggers:
             row[trigger] = planet[trigger][key]
             row[trigger + '_change'] = _change(earth[key], planet[trigger][key], kind)
-        row['change_unit'] = {'pct': '%', 'mag': 'mag', 'count': 'events', 'km': 'km', 'none': ''}[kind]
+
+            # A change of more than +1000% also as a ratio
+            ratio = None
+            if (kind == 'pct') and (row[trigger + '_change'] is not None) and (row[trigger + '_change'] > 1000):
+                ratio = planet[trigger][key]/earth[key]
+            row[trigger + '_ratio'] = ratio
+
+            pre, note = _bound(key, planet[trigger])
+            prefix[trigger] = prefix[trigger + '_change'] = prefix[trigger + '_ratio'] = pre
+            if note:
+                notes.append('{:s} {:s}: {:s}'.format(name, trigger, note))
+        row['change_unit'] = {'pct': '%', 'mag': 'mag', 'count': 'entries', 'km': 'km', 'none': ''}[kind]
+        row['note'] = '; '.join(notes)
         rows.append(row)
+        prefixes.append(prefix)
+
+    # Changes of more than +1000% are also given as ratios ('x times' the Earth value)
+    def _format(v, pre, ratio=False):
+        if not isinstance(v, float):
+            return v
+        return pre + (('{:.0f}x' if v >= 100 else '{:.3g}x').format(v) if ratio else '{:.4g}'.format(v))
 
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, 'table10_earth_vs_mars.csv'), 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
-        for row in rows:
-            writer.writerow({k: ('{:.4g}'.format(v) if isinstance(v, float) else v) for k, v in row.items()})
+        for row, prefix in zip(rows, prefixes):
+            writer.writerow({k: _format(v, prefix.get(k, ''), k.endswith('_ratio')) for k, v in row.items()})
     with open(os.path.join(out_dir, 'table10_earth_vs_mars.json'), 'w') as f:
         json.dump({'earth': earth, 'planet': planet, 'rows': rows}, f, indent=2, default=float)
 

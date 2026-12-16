@@ -2,12 +2,13 @@
 keeping the fragmentation history pinned to the dynamic pressure.
 
 Every complex fragmentation entry of the Earth fit is performed on the other planet when the dynamic pressure of
-the main fragment (rho_atm*v^2, Gamma = 1) reaches the value it had at that entry on Earth. Entries whose dynamic
-pressure is never reached are not performed. The physical properties of the meteoroid (mass, density, ablation
-and erosion coefficients, grain masses, luminous efficiency, P_0m) are the ones of the Earth fit; only the
-atmosphere, the entry speed, the planet radius and gravity change. The simulation is done with the MetSim erosion
-engine (wmpl.MetSim.MetSimErosion), with the gravity, the radius and the atmosphere table of the planet in its
-constants and the entries triggered by the dynamic pressure (see MetSimErosion.applyFragmentationEntries).
+the fragment it applies to (rho_atm*v^2, Gamma = 1) reaches the value it had at that entry on Earth: the main
+fragment, or for an entry with a parent the fragments made by the parent entry, each with its own dynamic pressure.
+Entries whose dynamic pressure is never reached are not performed. The physical properties of the meteoroid (mass,
+density, ablation and erosion coefficients, grain masses, luminous efficiency, P_0m) are the ones of the Earth fit;
+only the atmosphere, the entry speed, the planet radius and gravity change. The simulation is done with the MetSim
+erosion engine (wmpl.MetSim.MetSimErosion), with the gravity, the radius and the atmosphere table of the planet in
+its constants and the entries triggered by the dynamic pressure (see MetSimErosion.applyFragmentationEntries).
 
 Entry conditions:
     - Start height: the height at which the planet's atmosphere has the density of the Earth start height.
@@ -20,8 +21,10 @@ Entry conditions:
       while the nominal speed uses the real orientation, where the orbit crosses the planet's semi-major axis, off
       the node for an inclined orbit: for orbits inclined by more than a few degrees the nominal speed can fall
       outside the envelope, which is then reported.
-    - Zenith angle: the observed Earth zenith angle is kept at the observed begin height (same convention as
-      zenithAngleAtSimulationBegin on Earth), using the planet radius.
+    - Zenith angle: the apparent zenith angle of the radiant of the trajectory solution (orbit.zc) is kept at the
+      begin height of the trajectory (traj.rbeg_ele) and carried to the planet start height along a straight path
+      with the planet radius (zenithAngleAtSimulationBegin). It is not the zenith angle of the Earth fit at its own
+      start height, which can differ from it by some tenths of a degree.
     - The atmosphere of the planet does not rotate with it: the speed is the one relative to the planet's centre.
       On Mars the rotation of the air (up to 0.24 km/s at the equator) would change the speed relative to the air
       by up to that much, depending on the direction (for Winchcombe +-0.25 km/s moves the surface reached still
@@ -634,9 +637,9 @@ def loadFitConstants(json_path):
 def entriesAfterDynPressurePeak(results):
     """ Fragmentation entries performed after the dynamic pressure of the main fragment had peaked, i.e. at a lower
     dynamic pressure than before. Triggered by the dynamic pressure on the planet, such an entry fires when the
-    rising dynamic pressure first reaches its value, before the peak and possibly before the entries that preceded
-    it on Earth. An entry with a parent (applied to the fragments of another entry) is compared with the highest
-    dynamic pressure of the fragment it was first applied to, since the fragment was made.
+    rising dynamic pressure first reaches its value, if it does, before the peak and possibly before the entries
+    that preceded it on Earth. An entry with a parent (applied to the fragments of another entry) is compared with
+    the highest dynamic pressure of the fragment it was first applied to, since the fragment was made.
 
     Arguments:
         results: [SimulationResults] Earth run.
@@ -683,7 +686,7 @@ def runSim(const):
     return results
 
 
-# Quantities of the main fragment that can trigger the fragmentation entries (see
+# Quantities of the fragment an entry applies to that can trigger the fragmentation entries (see
 #   MetSimErosion.applyFragmentationEntries)
 TRIGGERS = ('dyn_pressure', 'energy_per_mass', 'energy_per_area', 'density')
 
@@ -711,9 +714,9 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
             (log-linear interpolation). None to use the polynomial.
         h_kill: [float] Bottom of the simulation (m): the lowest ground elevation considered.
         record_heights: [list] Ground elevations (m) at which the arrival state of every fragment is recorded.
-        trigger: [str] Quantity of the main fragment that triggers every entry at its Earth value (see TRIGGERS):
-            the dynamic pressure (default), the aerodynamic energy received per unit mass or per unit area, or the
-            atmosphere density.
+        trigger: [str] Quantity that triggers every entry at its Earth value (see TRIGGERS), of the fragment the
+            entry applies to (the main fragment, or the fragments made by its parent entry): the dynamic pressure
+            (default), the aerodynamic energy received per unit mass or per unit area, or the atmosphere density.
 
     Return:
         const: [MetSimErosion.Constants]
@@ -761,7 +764,7 @@ def buildPlanetConstants(const_earth, results_earth, planet, dens_co, h_init, v_
     if trigger not in TRIGGERS:
         raise ValueError("Unknown trigger '{:s}', use one of {:s}".format(trigger, ', '.join(TRIGGERS)))
 
-    # Pin every entry to the value the trigger quantity of the main fragment had when it was performed on Earth.
+    # Pin every entry to the value the trigger quantity of its fragment had when it was performed on Earth.
     #   An entry that was not performed on Earth is not performed on the planet either.
     for frag_entry, frag_entry_earth in zip(const.fragmentation_entries,
         results_earth.const.fragmentation_entries):
@@ -842,6 +845,19 @@ def _finiteTrack(results):
     mask = np.isfinite(ht)
 
     return results.time_arr[mask], ht[mask], results.leading_frag_vel_arr[mask], results.abs_magnitude[mask]
+
+
+def trackToLowest(results):
+    """ Time, leading fragment height, speed and absolute magnitude up to the first contact of the leading fragment
+    with the bottom of the simulation (h_kill), or to its lowest point if it does not get there. After a fragment
+    reaches the bottom the leading fragment is another one higher up, which would draw the track backwards; the
+    light of the fragments left in the air at that point is negligible. """
+
+    time_arr, ht, vel, mag = _finiteTrack(results)
+    bottom = np.flatnonzero(ht <= results.const.h_kill)
+    k = (int(bottom[0]) if len(bottom) else int(np.argmin(ht))) + 1
+
+    return time_arr[:k], ht[:k], vel[:k], mag[:k]
 
 
 def luminousSegment(results, mag_beg, mag_end):
@@ -1259,6 +1275,17 @@ def limitingMagnitudes(*thresholds):
     return np.arange(math.floor(4*bright)/4, math.ceil(4*faint)/4 + 0.01, 0.25)
 
 
+def entryMarker(color, child, size=24):
+    """ Marker of a fragmentation entry in the plots (keyword arguments of scatter): a dot for an entry applied to
+    the main fragment, an open diamond for an entry with a parent (applied to the fragments made by another entry,
+    and triggered by their own values, not by those of the main fragment). """
+
+    if child:
+        return dict(marker='D', s=0.8*size, facecolor='white', edgecolor=color, linewidths=1.0)
+
+    return dict(s=size, color=color)
+
+
 def brightestMagnitude(*runs):
     """ Brightest absolute magnitude of the runs. """
 
@@ -1490,10 +1517,14 @@ def keepLegendsOffData(fig, verbose=True):
             if done is None:
                 ax.set_ylim(y0, y1)
 
+        # Below the axes, under its tick labels and x label (their height in axes units changes with the layout)
         if done is None:
             legend.set_loc('upper center')
-            legend.set_bbox_to_anchor((0.5, -0.14), transform=ax.transAxes)
-            fig.tight_layout()
+            for _ in range(3):
+                fig.canvas.draw()
+                y_below = ax.transAxes.inverted().transform((0, ax.xaxis.get_tightbbox(renderer).y0))[1]
+                legend.set_bbox_to_anchor((0.5, y_below - 0.02), transform=ax.transAxes)
+                fig.tight_layout()
             fig.canvas.draw()
             done = 'below the axes' + ('' if _legendOverlap(fig, legend, renderer) == 0 else ' (STILL COVERS DATA)')
 
@@ -1521,28 +1552,31 @@ def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_be
                 facecolors='none', edgecolors=COLOR_OBS, linewidths=0.8, label='Observed, ' + site.strip(),
                 zorder=2)
 
-    # Earth simulation
-    _, ht, _, mag = _finiteTrack(results_earth)
+    # Earth simulation (every light curve down to where its leading fragment reaches the bottom, see trackToLowest)
+    _, ht, _, mag = trackToLowest(results_earth)
     ax.plot(mag, ht/1000, color=COLOR_EARTH, linewidth=1.8, label='Earth, fit', zorder=4)
 
     # Planet speed envelope
     for (label, results_env), linestyle in zip(envelope_runs, ENVELOPE_LINESTYLES):
-        _, ht, _, mag = _finiteTrack(results_env)
+        _, ht, _, mag = trackToLowest(results_env)
         ax.plot(mag, ht/1000, color=COLOR_PLANET, linewidth=1.0, linestyle=linestyle, zorder=3,
             label='{:s}, {:s}'.format(planet_name, label))
 
     # Planet nominal
-    _, ht, _, mag = _finiteTrack(results_planet)
+    _, ht, _, mag = trackToLowest(results_planet)
     ax.plot(mag, ht/1000, color=COLOR_PLANET, linewidth=1.8, zorder=5,
         label='{:s}, nominal ({:.1f} km/s)'.format(planet_name, results_planet.const.v_init/1000))
 
     # Thresholds
     ax.axvline(mag_beg, color=COLOR_MUTED, linewidth=0.9, linestyle=':', zorder=1)
     ax.axvline(mag_end, color=COLOR_MUTED, linewidth=0.9, linestyle=':', zorder=1)
-    # Threshold labels above the plot area (x in data, y in axes coordinates)
+    # Threshold labels above the plot area (x in data, y in axes coordinates), each on the outer side of its line so
+    # that close thresholds do not run into each other (the axis is inverted: the brighter one is on the right)
     trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes)
-    ax.text(mag_beg, 1.01, 'begin', color=COLOR_OBS, fontsize=8, ha='center', va='bottom', transform=trans)
-    ax.text(mag_end, 1.01, 'end', color=COLOR_OBS, fontsize=8, ha='center', va='bottom', transform=trans)
+    ax.text(mag_beg, 1.01, 'begin', color=COLOR_OBS, fontsize=8, ha=('left' if mag_beg < mag_end else 'right'),
+        va='bottom', transform=trans)
+    ax.text(mag_end, 1.01, 'end', color=COLOR_OBS, fontsize=8, ha=('right' if mag_beg < mag_end else 'left'),
+        va='bottom', transform=trans)
 
     # Observed Earth begin and end
     ax.scatter([mag_beg, mag_end], [obs_heights[0]/1000, obs_heights[1]/1000], marker='x', s=40,
@@ -1566,7 +1600,8 @@ def plotLightCurve(results_earth, results_planet, envelope_runs, lc_data, mag_be
 
 
 def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_name, file_path):
-    """ Main fragment dynamic pressure vs height, with the fragmentation entries on both planets. """
+    """ Main fragment dynamic pressure vs height, with the fragmentation entries on both planets (an entry with a
+    parent at the dynamic pressure of its own fragment). """
 
     import matplotlib.pyplot as plt
 
@@ -1584,7 +1619,8 @@ def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_nam
     _curve(results_planet, color=COLOR_PLANET, linewidth=1.8, label='{:s}, nominal'.format(planet_name))
 
     # Fragmentation entries: performed ones as markers on each curve, the ones never reached on the planet as
-    #   dotted lines at their Earth dynamic pressure
+    #   dotted lines at their Earth dynamic pressure. An entry with a parent is triggered by the dynamic pressure
+    #   of its own fragment, off the curves of the main fragment
     unreached_labelled = False
     for entry_e, entry_p in zip(results_earth.const.fragmentation_entries,
         results_planet.const.fragmentation_entries):
@@ -1592,16 +1628,22 @@ def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_nam
         if not entry_e.done:
             continue
 
-        ax.scatter(entry_e.dyn_pressure/1000, entry_e.fragmentation_height/1000, s=22, color=COLOR_EARTH,
-            zorder=5)
+        child = getattr(entry_e, 'parent', None) is not None
+        ax.scatter(entry_e.dyn_pressure/1000, entry_e.fragmentation_height/1000, zorder=5,
+            **entryMarker(COLOR_EARTH, child, size=22))
 
         if entry_p.done:
-            ax.scatter(entry_p.dyn_pressure/1000, entry_p.fragmentation_height/1000, s=22, color=COLOR_PLANET,
-                zorder=5)
+            ax.scatter(entry_p.dyn_pressure/1000, entry_p.fragmentation_height/1000, zorder=5,
+                **entryMarker(COLOR_PLANET, child, size=22))
         else:
             ax.axvline(entry_e.dyn_pressure/1000, color=COLOR_MUTED, linewidth=0.9, linestyle=':',
                 label=None if unreached_labelled else 'Not reached on {:s}'.format(planet_name))
             unreached_labelled = True
+
+    if any(getattr(entry, 'parent', None) is not None for entry in results_earth.const.fragmentation_entries
+        if entry.done):
+        ax.scatter([], [], label='Fragmentation of a fragment (at its own pressure)',
+            **entryMarker(COLOR_OBS, True, size=22))
 
     ax.set_xscale('log')
     runs = [results_earth, results_planet] + [res for _, res in envelope_runs]
@@ -1609,7 +1651,7 @@ def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_nam
         scale='log'))
     ax.set_ylim(*coverLimits((min(0, results_planet.const.h_kill/1000 - 0.5), 100),
         [max(pressureHeights(res) for res in runs)], margin=3))
-    ax.set_xlabel('Main fragment dynamic pressure (kPa)')
+    ax.set_xlabel('Dynamic pressure (kPa), lines: main fragment')
     ax.set_ylabel('Height (km)')
     _styleAxes(ax)
     ax.legend(fontsize=8, loc='upper right', frameon=False)
@@ -1621,7 +1663,7 @@ def plotDynamicPressure(results_earth, results_planet, envelope_runs, planet_nam
 
 
 def plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, file_path):
-    """ Speed and main fragment mass vs height, in two panels. """
+    """ Main fragment speed and mass vs height, in two panels. """
 
     import matplotlib.pyplot as plt
 
@@ -1634,13 +1676,11 @@ def plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, fil
     runs += [(results_planet, dict(color=COLOR_PLANET, linewidth=1.8, label='{:s}, nominal'.format(planet_name)))]
 
     for results, style in runs:
-        _, ht, vel, _ = _finiteTrack(results)
-        ax_v.plot(vel/1000, ht/1000, **style)
-
         mask = (results.main_mass_arr > 0) & np.isfinite(results.main_height_arr)
+        ax_v.plot(results.main_vel_arr[mask]/1000, results.main_height_arr[mask]/1000, **style)
         ax_m.plot(results.main_mass_arr[mask], results.main_height_arr[mask]/1000, **style)
 
-    ax_v.set_xlabel('Leading fragment speed (km/s)')
+    ax_v.set_xlabel('Main fragment speed (km/s)')
     ax_v.set_ylabel('Height (km)')
     ax_m.set_xlabel('Main fragment mass (kg)')
     ax_m.set_xscale('log')
@@ -1648,7 +1688,8 @@ def plotSpeedMass(results_earth, results_planet, envelope_runs, planet_name, fil
         [max(pressureHeights(res) for res, _ in runs)], margin=3))
     for ax in (ax_v, ax_m):
         _styleAxes(ax)
-    ax_v.legend(fontsize=8, loc='upper left', frameon=False)
+    # The legend goes in the mass panel, empty above the fragmentations (the slow runs can cross it in the other)
+    ax_m.legend(fontsize=8, loc='upper left', frameon=False)
 
     fig.tight_layout()
     keepLegendsOffData(fig)
@@ -1983,8 +2024,9 @@ def runPlanetEntry(json_path, pickle_path, lc_path=None, planet_name='Mars', atm
             'light_curve': os.path.abspath(lc_path) if lc_path else None, 'planet': planet_name,
             'atmosphere_csv': os.path.abspath(planet['atm_csv'])},
         'rules': {
-            'fragmentation': 'entries fire when the main fragment reaches their Earth dynamic pressure; '
-                'entries never reached are not performed',
+            'fragmentation': 'entries fire when the fragment they apply to (the main fragment, or the fragments '
+                'made by their parent entry) reaches their Earth dynamic pressure; entries never reached are not '
+                'performed',
             'begin_end': 'absolute magnitude thresholds calibrated on the observed Earth begin/end heights',
             'mag_threshold_begin': mag_beg,
             'mag_threshold_end': mag_end,
@@ -2062,9 +2104,12 @@ def printSummary(summary):
         '-' if val['dyn_pressure_json_vs_run_max_rel_diff'] is None
         else '{:.2e}'.format(val['dyn_pressure_json_vs_run_max_rel_diff'])))
     if val['entries_after_dyn_pressure_peak']:
-        print("  WARNING: entries {:s} were performed after the dynamic pressure peak on Earth; triggered by the "
-            "dynamic pressure, they fire before the peak on the planet".format(
-            ', '.join(str(i) for i in val['entries_after_dyn_pressure_peak'])))
+        late = val['entries_after_dyn_pressure_peak']
+        reached = [i for i in late if summary['fragmentation'][i]['planet_performed']]
+        print("  WARNING: entries {:s} were performed after the dynamic pressure peak on Earth: triggered by the "
+            "dynamic pressure, they would fire on its rising branch on the planet, if that pressure is reached "
+            "(in the nominal run: {:s})".format(', '.join(str(i) for i in late),
+            'entries {:s} reached'.format(', '.join(str(i) for i in reached)) if reached else 'not reached'))
     print("  Dynamics, along-track RMS: {:.0f} m ({:d} points)".format(
         val['dynamics_along_track_residuals']['all']['rms_m'], val['dynamics_along_track_residuals']['all']['n']))
     if val['light_curve_residuals']:
