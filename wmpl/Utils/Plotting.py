@@ -2,6 +2,7 @@
 
 from __future__ import absolute_import, print_function, division
 
+import math
 import os
 
 import numpy as np
@@ -159,6 +160,52 @@ def stationColors(n_stations):
         alpha = 0.75
 
     return colors, alpha
+
+
+
+
+def histogramEdges(values, n_bins=30, log=False, default=None):
+    """ Edges of histogram bins that cover all the finite values, at round numbers: the bin width is 1, 2,
+        2.5 or 5 times a power of 10, the smallest of them with which n_bins bins span the values, and the
+        edges are whole multiples of it (which can add a bin). On a log scale the same is done with the log10
+        of the values (positive ones only), so the bins are equal in log.
+
+    Arguments:
+        values: [array_like] Values to cover (non-finite ones are left out).
+
+    Keyword arguments:
+        n_bins: [int] Largest number of bins. 30 by default.
+        log: [bool] Bins equal in log10 of the values. False by default.
+        default: [tuple] (lo, hi) range of the bins if there are no values. None for (0, 1), or (1, 10) on a
+            log scale.
+
+    Return:
+        [ndarray] Bin edges, increasing.
+    """
+
+    vals = np.asarray(values, dtype=np.float64).ravel()
+    vals = vals[np.isfinite(vals)]
+    if default is None:
+        default = (1.0, 10.0) if log else (0.0, 1.0)
+    if log:
+        vals = np.log10(vals[vals > 0])
+        default = np.log10(default)
+
+    lo, hi = (np.min(vals), np.max(vals)) if len(vals) else (min(default), max(default))
+
+    # Smallest round bin width with which n_bins bins span the values (or the value, if they are all equal)
+    span = hi - lo
+    if span <= 0:
+        span = max(abs(lo), 1.0)
+    power = 10**math.floor(math.log10(span/n_bins))
+    step = next(factor*power for factor in (1.0, 2.0, 2.5, 5.0, 10.0) if factor*power*n_bins >= span)
+
+    # Edges at whole multiples of the bin width, at least one bin
+    k_lo = math.floor(lo/step)
+    k_hi = max(math.ceil(hi/step), k_lo + 1)
+    edges = step*np.arange(k_lo, k_hi + 1)
+
+    return 10**edges if log else edges
 
 
 
