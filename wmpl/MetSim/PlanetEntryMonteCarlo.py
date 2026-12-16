@@ -16,7 +16,8 @@ Sampled quantities:
     - Local time: the impact point is at the angular distance z (the zenith angle at the surface) from the
       sub-radiant point, at a uniformly random azimuth. Its local solar time follows from the radiant direction,
       the Sun and Mars's rotation axis, and so does the azimuth of the radiant seen from the impact point
-      (radiant_azimuth_deg, used to put the wind of the dark flight in the frame of the trajectory).
+      (radiant_azimuth_deg, used by the crater clusters of PlanetEntryClusters to put the wind of their dark
+      flights in the frame of the trajectory; the dark flight of PlanetEntryDarkFlight has no wind).
     - Atmosphere: MCD profiles at 0 N 0 E, climatology. The seasons (Ls) are interpolated in log density, and the
       diurnal variation at Ls 160 is applied on top: the ratio of the profile at the local time to the profile at
       the local time of the season profiles. The point values of the MCD web interface labelled "diurnal mean"
@@ -72,6 +73,7 @@ from wmpl.MetSim.PlanetEntry import PLANETS, MU_SUN, AU, setupStudy, planetConst
 from wmpl.MetSim.PlanetEntry import coverLimits
 from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 import wmpl.MetSim.MetSimErosion as MetSimErosion
+from wmpl.Utils.Plotting import histogramEdges
 
 
 # Outcomes of the main fragment at a ground elevation
@@ -88,6 +90,9 @@ FATES = ('air', 'impact', 'dark', 'escaped', 'untracked')
 
 # TNT equivalent (J/kg)
 TNT_J_KG = 4.184e6
+
+# Season of the global dust storms (Ls range, deg): the encounters of the dust storm runs are restricted to it
+DUST_STORM_LS = (180.0, 360.0)
 
 
 
@@ -833,7 +838,7 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
     radius = planet['radius']
 
     enc = sampleEncounters(orbit.a, orbit.e, orbit.i, planet, n, rng,
-        ls_range=(180.0, 360.0) if dust_storm else None, h_ref=study.h_init)
+        ls_range=DUST_STORM_LS if dust_storm else None, h_ref=study.h_init)
 
     zenith = np.arcsin(np.sqrt(rng.uniform(0, 1, n)))
     azimuth = rng.uniform(0, 2*np.pi, n)
@@ -1080,6 +1085,7 @@ def summarizeMonteCarlo(data):
         weightedQuantiles(data[key], lum, quants))) for key in ('begin_ht_km', 'peak_abs_mag', 'peak_ht_km',
         'max_main_dyn_pressure_kPa', 'h_init_km', 'v_init_kms')}
     out['luminous']['never_bright_fraction'] = float(np.mean(~np.isfinite(data['begin_ht_km'])))
+    out['luminous']['never_bright_runs'] = int(np.sum(~np.isfinite(data['begin_ht_km'])))
 
     n_frag = data['n_fragmentations'].astype(int)
     out['n_fragmentations'] = {str(k): float(np.mean(n_frag == k)) for k in range(int(n_frag.max()) + 1)}
@@ -1107,6 +1113,18 @@ def summarizeMonteCarlo(data):
         hit = e_imp > 0
         out['energy']['p_impact_over_surface'] = float(np.mean(hit.astype(np.float64).dot(w_lev)))
         out['energy']['impact_energy_MJ'] = _dist(e_imp, hit)
+
+    return out
+
+def runSubset(data, mask):
+    """ The runs of a Monte Carlo (runMonteCarlo or loadMonteCarlo) selected by a boolean mask over the runs. """
+
+    n = len(data['ls'])
+    out = {}
+    for key, val in data.items():
+        per_run = isinstance(val, np.ndarray) and (val.ndim > 0) and (len(val) == n) \
+            and (key not in ('levels_m', 'level_weights'))
+        out[key] = val[mask] if per_run else val
 
     return out
 
@@ -1140,7 +1158,16 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
     def _centers(bottom, n):
         return (bottom + (np.arange(n) + 0.5)*DEPOSITION_BIN)/1000
 
+    # Running mean over 2 km of the deposition of a single run: its time steps alias with the bins, which then get
+    #   one step fewer every few bins (the mean over the bins at the ends of the profile)
+    n_mean = max(int(round(2000/DEPOSITION_BIN)), 1)
+
+    def _smooth(dep):
+        kernel = np.ones(n_mean)
+        return np.convolve(dep, kernel, mode='same')/np.convolve(np.ones(len(dep)), kernel, mode='same')
+
     fig, axes = plt.subplots(2, 2, figsize=(13, 9.5), gridspec_kw={'height_ratios': [1.6, 1]})
+    y_lims = []
 
     for col, (key, xlabel) in enumerate((('dep_mass_kg', 'Mass ablated per km of height (kg/km)'),
         ('dep_energy_MJ', 'Energy given to the air per km of height (MJ/km)'))):
@@ -1154,10 +1181,10 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
             linewidth=0, label=planet + ' Monte Carlo, 16-84%')
         ax.plot(np.where(p50 > 0, p50, np.nan), ht_mc, color=color_planet, linestyle='--', linewidth=1.2,
             label=planet + ' Monte Carlo, median')
-        ax.plot(np.where(nom[key] > 0, nom[key]/bin_km, np.nan), _centers(nom['dep_bottom_m'], len(nom[key])),
-            color=color_planet, linewidth=1.8, label=planet + ' nominal')
-        ax.plot(np.where(earth[key] > 0, earth[key]/bin_km, np.nan),
-            _centers(earth['dep_bottom_m'], len(earth[key])), color=color_earth, linewidth=1.8, label='Earth')
+        for dep, color, label in ((nom, color_planet, planet + ' nominal'), (earth, color_earth, 'Earth')):
+            vals = _smooth(dep[key])/bin_km
+            ax.plot(np.where(vals > 0, vals, np.nan), _centers(dep['dep_bottom_m'], len(dep[key])), color=color,
+                linewidth=1.8, label='{:s} (2 km running mean)'.format(label))
 
         ax.axhline(0, color=color_obs, linewidth=1.0)
         ax.set_xscale('log')
@@ -1168,13 +1195,17 @@ def _figDeposition(study, data, data_storm, nominal, summary, summary_storm, out
         # Down to the lowest ground, if the median or the nominal run still deposit there
         bottoms = [np.min(ht[np.nan_to_num(dep) > 0.01*np.nanmax(dep)], initial=0)
             for ht, dep in ((ht_mc, p50), (_centers(nom['dep_bottom_m'], len(nom[key])), nom[key]))]
-        ax.set_ylim(*coverLimits(coverLimits((-5, 110), [max(tops)], margin=5), [min(bottoms)], margin=0.5))
+        y_lims.append(coverLimits(coverLimits((-5, 110), [max(tops)], margin=5), [min(bottoms)], margin=0.5))
         ax.set_xlim(lo, None)
         ax.set_xlabel(xlabel)
         if col == 0:
             ax.set_ylabel('Height (km): Earth above sea level, {:s} above the mean surface'.format(planet))
             ax.legend(loc='upper right')
         _panelLabel(ax, 'ab'[col])
+
+    # The same heights in both panels
+    for ax in axes[0]:
+        ax.set_ylim(min(lim[0] for lim in y_lims), max(lim[1] for lim in y_lims))
 
     # Fates: Earth, nominal, Monte Carlo (climatology, dust storm)
     rows = [('Earth', {f: (earth['fate']['mass_{:s}_kg'.format(f)]/earth['m_init_kg'],
@@ -1323,6 +1354,7 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     import matplotlib.transforms
+    import matplotlib.ticker
     from wmpl.MetSim.PlanetEntryFigures import _setStyle, _panelLabel, _save, COLOR_EARTH, COLOR_PLANET, \
         COLOR_MUTED, COLOR_OBS
 
@@ -1354,13 +1386,16 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     ### 11. Sampled entry conditions ###
     fig, axes = plt.subplots(1, 4, figsize=(15, 3.4))
 
+    # Densities per degree shown in percent (labels with few decimals and no offset text over the panel letter)
+    percent = matplotlib.ticker.FuncFormatter(lambda y, _: '{:g}'.format(round(100*y, 6)))
+
     ax = axes[0]
     _hist(ax, data['v_init_kms'], 30, color=COLOR_PLANET)
     env = study.kinematics['v_entry_envelope_kms']
     ax.axvspan(env[0], env[1], color=COLOR_MUTED, alpha=0.12, linewidth=0, label='Speed envelope')
     _refLine(ax, None if nominal is None else nominal['v_init_kms'], COLOR_PLANET, '--', 'Nominal')
     ax.set_xlabel('Entry speed at the start height (km/s)')
-    ax.set_ylabel('Probability density')
+    ax.set_ylabel('Probability density (s/km)')
     ax.legend(loc='upper left')
     _panelLabel(ax, 'a')
 
@@ -1370,6 +1405,8 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     ax.plot(z, np.sin(2*np.radians(z))*np.pi/180, color=COLOR_OBS, linewidth=1.0, label=r'sin 2z (isotropic)')
     _refLine(ax, None if nominal is None else nominal['zenith_deg'], COLOR_PLANET, '--', 'Nominal')
     ax.set_xlabel('Zenith angle at the start height (deg)')
+    ax.set_ylabel('Probability density (%/deg)')
+    ax.yaxis.set_major_formatter(percent)
     ax.set_xlim(0, 90)
     ax.legend(loc='upper left')
     _panelLabel(ax, 'b')
@@ -1377,6 +1414,8 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     ax = axes[2]
     _hist(ax, data['ls'], np.arange(0, 361, 15), color=COLOR_PLANET)
     ax.set_xlabel('Season of the encounter, Ls (deg)')
+    ax.set_ylabel('Probability density (%/deg)')
+    ax.yaxis.set_major_formatter(percent)
     ax.set_xlim(0, 360)
     ax.set_xticks(np.arange(0, 361, 90))
     _panelLabel(ax, 'c')
@@ -1386,6 +1425,7 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     _hist(ax, data['subradiant_local_time_h'], np.arange(0, 24.1, 1), color=COLOR_OBS, filled=False,
         label='Sub-radiant point')
     ax.set_xlabel('Local solar time (h)')
+    ax.set_ylabel('Probability density (1/h)')
     ax.set_xlim(0, 24)
     ax.set_xticks(np.arange(0, 25, 6))
     ax.legend(loc='upper left')
@@ -1406,8 +1446,8 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     idx = np.digitize(data['zenith_deg'], bins) - 1
     frac = np.array([[np.mean(per_run[k, idx == b]) if np.any(idx == b) else np.nan for b in range(len(centers))]
         for k in range(len(OUTCOMES))])
-    ax.stackplot(centers, frac, colors=[outcome_colors[o] for o in OUTCOMES],
-        labels=['{:s} ({:.0f}%)'.format(outcome_labels[o], 100*summary['outcomes'][o]['p']) for o in OUTCOMES],
+    ax.stackplot(bins, np.c_[frac, frac[:, -1]], colors=[outcome_colors[o] for o in OUTCOMES], step='post',
+        labels=['{:s} ({:.1f}%)'.format(outcome_labels[o], 100*summary['outcomes'][o]['p']) for o in OUTCOMES],
         edgecolor='white', linewidth=0.6)
     _refLine(ax, None if nominal is None else nominal['zenith_deg'], COLOR_OBS, '--')
     ax.set_xlim(0, 90)
@@ -1457,13 +1497,36 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     fig, axes = plt.subplots(2, 3, figsize=(14, 6.8))
 
     def _histMasked(ax, values, mask, bins, color, label=None, filled=True):
+        if not np.any(mask):
+            return None
         vals = np.where(mask, values, np.nan)
         wts = np.where(mask, weights, 0.0)
         return _hist(ax, vals, bins, weights=wts/np.sum(wts), color=color, label=label, filled=filled,
             density=False)
 
+    def _noCases(ax, mask, text):
+        if not np.any(mask):
+            ax.text(0.5, 0.5, text, transform=ax.transAxes, ha='center', va='center', fontsize=9, color=COLOR_OBS)
+            ax.set_xticks([])
+            ax.set_yticks([])
+
+    # Log x axis (call it after drawing the data): below two decades the minor ticks at 3 times the powers of ten
+    #   are labelled too, below one decade those at 2, 3, 4 and 6 times them, so that there are several labels
+    #   that do not overlap
+    def _logX(ax):
+        ax.set_xscale('log')
+        decades = np.log10(ax.get_xlim()[1]/ax.get_xlim()[0])
+        if decades < 2:
+            subs = (3,) if decades > 1 else (2, 3, 4, 6)
+            sci = matplotlib.ticker.LogFormatterSciNotation(labelOnlyBase=False)
+            ax.xaxis.set_minor_formatter(matplotlib.ticker.FuncFormatter(lambda x, pos: sci(x, pos)
+                if round(x/10**np.floor(np.log10(x) + 1e-9)) in subs else ''))
+
+    # The bins cover all the cases, so the fractions of every panel add up to 1
     ax = axes[0, 0]
-    _histMasked(ax, data['main_velocity_kms'], arrives, np.arange(2.4, 10.01, 0.2), COLOR_PLANET)
+    _histMasked(ax, data['main_velocity_kms'], arrives, histogramEdges(data['main_velocity_kms'][arrives], 40),
+        COLOR_PLANET)
+    _noCases(ax, arrives, 'The main fragment never reaches\nthe ground still ablating')
     ax.set_xlabel('Arrival speed (km/s)')
     ax.set_ylabel('Fraction of the arrivals')
     ax.text(0.06, 1.02, 'Main fragment reaching the ground still ablating', transform=ax.transAxes, va='bottom')
@@ -1476,18 +1539,17 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     _panelLabel(ax, 'b')
 
     ax = axes[0, 2]
-    _histMasked(ax, np.log10(energy), arrives, np.arange(-0.5, 1.51, 0.05), COLOR_PLANET)
+    _histMasked(ax, energy, arrives, histogramEdges(energy[arrives], 40, log=True), COLOR_PLANET)
+    _logX(ax)
     ax.set_xlabel('Kinetic energy (MJ)')
-    ticks = [0.5, 1, 2, 5, 10, 20]
-    ax.set_xticks(np.log10(ticks))
-    ax.set_xticklabels(['{:g}'.format(t) for t in ticks])
     _panelLabel(ax, 'c')
 
     ax = axes[1, 0]
-    mass_bins = np.arange(0.0, 3.01, 0.05)
+    mass_bins = histogramEdges(data['main_mass_kg'][arrives | dark], 40, log=True)
     _histMasked(ax, data['main_mass_kg'], arrives, mass_bins, COLOR_PLANET, label='Reaches the ground ablating')
     _histMasked(ax, data['main_mass_kg'], dark, mass_bins, outcome_colors['dark'], label='Ablation ends above',
         filled=False)
+    _logX(ax)
     ax.set_xlabel('Main fragment mass (kg), at the ground or at the end of the ablation')
     ax.set_ylabel('Fraction of the cases')
     ax.legend(loc='upper right')
@@ -1495,23 +1557,34 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
 
     ax = axes[1, 1]
     end_above = (data['main_end_ht_m'][:, None] - data['levels_m'][None, :])/1000
-    _histMasked(ax, end_above, dark, np.arange(0, 20.1, 0.5), outcome_colors['dark'])
+    _histMasked(ax, end_above, dark, histogramEdges(np.r_[0.0, end_above[dark]], 40), outcome_colors['dark'])
+    _noCases(ax, dark, 'The ablation of the main fragment\nnever ends in the air')
     ax.set_xlabel('Height of the end of the ablation above the ground (km)')
     ax.text(0.06, 1.02, 'Main fragment ending its ablation in the air', transform=ax.transAxes, va='bottom')
     _panelLabel(ax, 'e')
 
+    # Pieces per run: a bar per number, or bins equal in log (at whole numbers) for many pieces
     ax = axes[1, 2]
-    n_max = int(max(np.max(data['n_pieces_arrive']), 1))
-    counts = np.arange(0, n_max + 1)
-    p_arr = [float(np.sum(weights[data['n_pieces_arrive'] == c])/n) for c in counts]
-    ax.bar(counts - 0.2, p_arr, width=0.38, color=COLOR_PLANET, label='Reach the ground ablating')
-    n_max_d = int(max(np.max(data['n_pieces_dark']), 1))
-    counts_d = np.arange(0, n_max_d + 1)
-    p_dark = [float(np.sum(weights[data['n_pieces_dark'] == c])/n) for c in counts_d]
-    ax.bar(counts_d + 0.2, p_dark, width=0.38, color=outcome_colors['dark'], label='Ablation ends above')
+    n_max = int(max(np.max(data['n_pieces_arrive']), np.max(data['n_pieces_dark']), 1))
+    series = (('n_pieces_arrive', COLOR_PLANET, 'Reach the ground ablating'),
+        ('n_pieces_dark', outcome_colors['dark'], 'Ablation ends above'))
+    if n_max <= 30:
+        counts = np.arange(0, n_max + 1)
+        for k, (key, color, label) in enumerate(series):
+            p_count = [float(np.sum(weights[data[key] == c])/n) for c in counts]
+            ax.bar(counts + (0.4*k - 0.2), p_count, width=0.38, color=color, label=label)
+        ax.set_xticks(np.arange(0, n_max + 1, 1 if n_max < 12 else 2))
+    else:
+        edges = histogramEdges(np.r_[data['n_pieces_arrive'].ravel(), data['n_pieces_dark'].ravel()], 30, log=True)
+        edges = np.r_[0.5, np.unique(np.floor(edges) + 0.5)]
+        for key, color, label in series:
+            hist, _ = np.histogram(data[key], bins=edges, weights=weights)
+            p_none = float(np.sum(weights[data[key] == 0])/n)
+            ax.stairs(hist/n, edges, color=color, linewidth=1.4,
+                label='{:s} (none: {:.0f}%)'.format(label, 100*p_none))
+        ax.set_xscale('log')
     ax.set_xlabel('Pieces of at least 1 g (main fragment included)')
     ax.set_ylabel('Fraction of the runs')
-    ax.set_xticks(np.arange(0, max(n_max, n_max_d) + 1, 1 if max(n_max, n_max_d) < 12 else 2))
     ax.legend(loc='upper right')
     _panelLabel(ax, 'f')
 
@@ -1528,22 +1601,30 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     fig, axes = plt.subplots(1, 4, figsize=(15, 3.4))
 
     specs = [
-        ('begin_ht_km', 'Begin height (km)', np.arange(60, 130.1, 1.5), study.ht_beg/1000),
-        ('peak_abs_mag', 'Peak absolute magnitude', np.arange(-13, -2.9, 0.2), summ_e['peak_abs_mag']),
-        ('peak_ht_km', 'Height of the peak (km)', np.arange(0, 100.1, 2), summ_e['peak_ht_km']),
+        ('begin_ht_km', 'Begin height (km)', study.ht_beg/1000),
+        ('peak_abs_mag', 'Peak absolute magnitude', summ_e['peak_abs_mag']),
+        ('peak_ht_km', 'Height of the peak (km)', summ_e['peak_ht_km']),
         ]
-    for k, (key, xlabel, bins, earth_val) in enumerate(specs):
+    for k, (key, xlabel, earth_val) in enumerate(specs):
         ax = axes[k]
-        _hist(ax, data[key], bins, color=COLOR_PLANET)
+
+        # Bins over all the runs, and the reference values
+        refs = [earth_val] + ([] if nominal is None else [nominal[key]])
+        _hist(ax, data[key], histogramEdges(np.r_[data[key], refs], 40), color=COLOR_PLANET)
         _refLine(ax, earth_val, COLOR_EARTH, '-', 'Earth')
         _refLine(ax, None if nominal is None else nominal[key], COLOR_PLANET, '--', planet + ' nominal')
         ax.set_xlabel(xlabel)
         if k == 0:
             ax.set_ylabel('Probability density')
-            ax.legend(loc='upper right')
         if key == 'peak_abs_mag':
             ax.invert_xaxis()
         _panelLabel(ax, 'abc'[k])
+
+    # The runs never brighter than the begin threshold have no begin height
+    n_dark = int(np.sum(~np.isfinite(data['begin_ht_km'])))
+    if n_dark:
+        axes[0].text(0.06, 1.02, '{:d} of {:d} runs left out: never brighter\nthan the begin threshold'.format(
+            n_dark, n), transform=axes[0].transAxes, va='bottom', fontsize=7.5, color=COLOR_OBS)
 
     ax = axes[3]
     n_entries = len(study.const_earth.fragmentation_entries)
@@ -1553,12 +1634,14 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
     ax.axvline(n_frag_e, color=COLOR_EARTH, linewidth=1.3)
     if nominal is not None:
         ax.axvline(nominal['n_fragmentations'], color=COLOR_PLANET, linestyle='--', linewidth=1.3)
-    ax.set_xlabel('Fragmentations performed (of {:d})'.format(n_entries))
+    ax.set_xlabel('Fragmentation entries performed (of {:d}),\ndown to the lowest ground'.format(n_entries))
     ax.set_ylabel('Fraction of the runs')
     ax.set_xticks(np.arange(0, n_entries + 1, 2))
     _panelLabel(ax, 'd')
 
-    fig.tight_layout()
+    # One legend for the vertical lines of all the panels, below them (a legend inside would cover the lines)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc='lower center', ncol=2)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
     _save(fig, out_dir, 'fig14_mc_luminous')
 
 
@@ -1579,20 +1662,34 @@ def makeMonteCarloFigures(study, data, out_dir, data_storm=None, nominal=None):
                 if isinstance(dist, dict):
                     rows.append((group + ': ' + key + ' p05/p50/p95', '/'.join(
                         '-' if dist[q] is None else '{:.3g}'.format(dist[q]) for q in ('p05', 'p50', 'p95'))))
+
+                # The begin height leaves out the runs never brighter than the begin threshold
+                if (group == 'luminous') and (key == 'begin_ht_km'):
+                    rows.append(('luminous: begin_ht_km, runs left out (never brighter than the begin threshold)',
+                        '{:d}'.format(summ['luminous']['never_bright_runs'])))
         return rows
+
+    # The climatology runs of the dust storm season, to compare the dust storm with the same season
+    summary_season = None
+    if summary_storm is not None:
+        season = (data['ls'] >= DUST_STORM_LS[0]) & (data['ls'] < DUST_STORM_LS[1])
+        summary_season = summarizeMonteCarlo(runSubset(data, season))
 
     rows_c = _rows(summary)
     rows_s = _rows(summary_storm) if summary_storm is not None else None
+    rows_l = _rows(summary_season) if summary_season is not None else None
     with open(os.path.join(out_dir, 'table6_monte_carlo.csv'), 'w', newline='') as f:
         writer = csv.writer(f)
         header = ['quantity', 'climatology']
         if rows_s is not None:
-            header.append('global dust storm (Ls 180-360)')
+            header.append('global dust storm (Ls {:.0f}-{:.0f})'.format(*DUST_STORM_LS))
+            header.append('climatology runs at Ls {:.0f}-{:.0f} (the season of the dust storm)'.format(
+                *DUST_STORM_LS))
         writer.writerow(header)
         for k, (name, val) in enumerate(rows_c):
-            writer.writerow([name, val] + ([rows_s[k][1]] if rows_s is not None else []))
+            writer.writerow([name, val] + ([rows_s[k][1], rows_l[k][1]] if rows_s is not None else []))
 
-    out = {'climatology': summary, 'dust_storm': summary_storm}
+    out = {'climatology': summary, 'dust_storm': summary_storm, 'climatology_dust_storm_season': summary_season}
     with open(os.path.join(out_dir, 'monte_carlo_summary.json'), 'w') as f:
         json.dump(out, f, indent=2)
 
@@ -1628,7 +1725,7 @@ if __name__ == "__main__":
     arg_parser.add_argument('--n-storm', type=int, default=1500, help="Runs of the dust storm Monte Carlo.")
     arg_parser.add_argument('--seed', type=int, default=20260925)
     arg_parser.add_argument('--trigger', default='dyn_pressure', choices=TRIGGERS,
-        help="Quantity of the main fragment that triggers the fragmentation events at their Earth values "
+        help="Quantity of the fragment they apply to that triggers the fragmentation events at their Earth values "
         "(default: dyn_pressure).")
     arg_parser.add_argument('--workers', type=int, default=None)
     arg_parser.add_argument('--out', required=True, help="Directory of the Monte Carlo runs.")

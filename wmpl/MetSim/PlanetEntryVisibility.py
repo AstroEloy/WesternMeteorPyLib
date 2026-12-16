@@ -329,6 +329,7 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    import matplotlib.ticker
     from wmpl.MetSim.PlanetEntryFigures import _setStyle, _panelLabel, _save, COLOR_EARTH, COLOR_PLANET, \
         COLOR_OBS, COLOR_MUTED
 
@@ -361,7 +362,8 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
     for j, tau in enumerate(DUST_TAUS):
         m = vis_p['profile_mag'][j]
         ax.plot(vis_p['profile_s_km'][np.isfinite(m)], m[np.isfinite(m)], color=COLOR_PLANET,
-            linestyle=tau_styles[j], linewidth=1.6, label='{:s}, dust optical depth {:g}'.format(planet, tau))
+            linestyle=tau_styles[j], linewidth=1.6, label='{:s} nominal, dust optical depth {:g}'.format(planet,
+            tau))
     m = vis_e['profile_mag'][0]
     ax.plot(vis_e['profile_s_km'][np.isfinite(m)], m[np.isfinite(m)], color=COLOR_EARTH, linewidth=1.6,
         label='Earth')
@@ -369,7 +371,7 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
     ax.set_xlim(0, 700)
     ax.set_xlabel('Ground distance from the point under the peak,\nacross the track (km)')
     ax.set_ylabel('Peak apparent magnitude')
-    ax.legend(loc='lower left')
+    ax.legend(loc='center right')
     ax.text(0.98, 0.98, 'Fireball above {:.0f} deg elevation'.format(MIN_ELEVATION_DEG), transform=ax.transAxes,
         ha='right', va='top', fontsize=8, color=COLOR_OBS)
     _panelLabel(ax, 'a')
@@ -382,7 +384,8 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
             ax.fill_between(M_LIMS, np.maximum(p16, 1), np.maximum(p84, 1), color=COLOR_PLANET, alpha=0.12,
                 linewidth=0)
             ax.plot(M_LIMS, np.where(p50 > 0, p50, np.nan), color=COLOR_PLANET, linestyle=tau_styles[j],
-                linewidth=1.6, label='{:s}, dust optical depth {:g}'.format(planet, tau))
+                linewidth=1.6, label='{:s} Monte Carlo median (16-84%),\ndust optical depth {:g}'.format(planet,
+                tau))
         else:
             a = vis_p['areas'][j]
             ax.plot(M_LIMS, np.where(a > 0, a, np.nan), color=COLOR_PLANET, linestyle=tau_styles[j], linewidth=1.6,
@@ -390,6 +393,8 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
     a = vis_e['areas'][0]
     ax.plot(M_LIMS, np.where(a > 0, a, np.nan), color=COLOR_EARTH, linewidth=1.6, label='Earth')
     ax.set_yscale('log')
+    ax.yaxis.set_minor_formatter(matplotlib.ticker.LogFormatterSciNotation(labelOnlyBase=False,
+        minor_thresholds=(2, 0.5)))
     ax.set_xlabel('Camera limiting magnitude')
     ax.set_ylabel('Detection area (km$^2$)')
     ax.legend(loc='upper left')
@@ -424,22 +429,24 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
     ax.plot(dist, _orbitPeak(src_e['mag'][ke], src_e['height'][ke]/1000, EARTH_EXTINCTION_K,
         EARTH_EXTINCTION_SCALE_HEIGHT), color=COLOR_EARTH, linewidth=1.6, label='Earth')
 
+    # The orbit classes: a band, or a line labelled at its right
     for k, (label, d0, d1) in enumerate(ORBIT_CLASSES):
         if d1 > d0:
             ax.axvspan(d0, d1, color=COLOR_MUTED, alpha=0.12, linewidth=0)
+            x, ha = math.sqrt(d0*d1), 'center'
         else:
             ax.axvline(d0, color=COLOR_MUTED, linewidth=1.0)
-        movableText(ax, [(math.sqrt(d0*d1), 0.02 + 0.07*(k%2), 'center', 'bottom'),
-            (math.sqrt(d0*d1), 0.98 - 0.07*(k%2), 'center', 'top')], '{:d}'.format(k + 1),
-            transform=ax.get_xaxis_transform(), fontsize=8, color=COLOR_OBS)
+            x, ha = 1.08*d0, 'left'
+        movableText(ax, [(x, 0.02 + 0.07*(k%2), ha, 'bottom'), (x, 0.98 - 0.07*(k%2), ha, 'top')],
+            '{:d}'.format(k + 1), transform=ax.get_xaxis_transform(), fontsize=8, color=COLOR_OBS)
     ax.set_xscale('log')
     ax.invert_yaxis()
     ax.set_xlabel('Spacecraft altitude above the point under the fireball (km)')
     ax.set_ylabel('Peak apparent magnitude (nadir view)')
+    # The key of the orbit classes goes in the legend (inside the axes it would cross the bands or the data)
+    for k, c in enumerate(ORBIT_CLASSES):
+        ax.plot([], [], linestyle='none', label='{:d} {:s}'.format(k + 1, c[0]))
     ax.legend(loc='upper right')
-    movableText(ax, [(0.02, 0.98, 'left', 'top'), (0.02, 0.12, 'left', 'bottom'), (0.98, 0.98, 'right', 'top'),
-        (0.98, 0.12, 'right', 'bottom')], '\n'.join('{:d} {:s}'.format(k + 1, c[0]) for k, c in
-        enumerate(ORBIT_CLASSES)), transform=ax.transAxes, fontsize=7.5, color=COLOR_OBS)
     _panelLabel(ax, 'c')
 
     fig.tight_layout()
@@ -486,8 +493,10 @@ def makeVisibilityFigure(study, out_dir, mc_dir=None, n_sub=300, n_workers=None)
             'Earth duration brighter than +2 (s)', 'Earth angular speed at peak (deg/s)'])
         writer.writerows(rows)
         writer.writerow([])
+        n_mc = '' if mc_areas is None else ', {:d} runs drawn from the {:d}'.format(len(mc_idx), len(data['ls']))
         writer.writerow(['vantage', 'dust optical depth', planet + ' nominal detection area (km2)',
-            planet + ' nominal equivalent radius (km)', planet + ' Monte Carlo detection area p16/p50/p84 (km2)',
+            planet + ' nominal equivalent radius (km)',
+            planet + ' Monte Carlo detection area p16/p50/p84 (km2{:s})'.format(n_mc),
             'Earth detection area (km2)'])
         writer.writerows(ground_rows)
         writer.writerow(['Fireball above {:.0f} deg elevation; Earth extinction {:.2f} mag/airmass; the magnitudes '

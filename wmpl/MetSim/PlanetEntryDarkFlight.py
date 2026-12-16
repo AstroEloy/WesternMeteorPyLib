@@ -3,7 +3,8 @@ above the ground, its dark flight down to every lower ground elevation is integr
 branch, run in its own environment by PlanetEntryDarkFlightODF), from the state where MetSim stops: height, speed,
 flight path angle, mass, and the drag of MetSim there (the dark flight starts with the same ballistic coefficient;
 see PlanetEntryDarkFlightODF). Each run keeps its own atmosphere (season and local time, rebuilt from the Monte Carlo's
-atmosphere_sources.json and seed), with the temperature of the nominal profile. There is no wind.
+atmosphere_sources.json and seed), with the temperature of the nominal profile. There is no wind (the dark flights
+of the crater clusters, PlanetEntryClusters, have the wind of the Mars Climate Database).
 
 Every ground elevation of every run then has one of these fates for the main fragment:
     - 'ablating': it reaches the ground still ablating (at least the end-of-ablation speed, 2.5 km/s);
@@ -52,8 +53,9 @@ import numpy as np
 from wmpl.MetSim.PlanetEntry import setupStudy, loadAtmosphereTable
 from wmpl.MetSim.PlanetEntry import HT_BEG_HELP, htBeg
 from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, loadAtmosphereSources, MarsAtmosphereModel, \
-    sampleInputs, terrainLevels, OUTCOMES, weightedQuantiles
+    sampleInputs, terrainLevels, OUTCOMES, MIN_PIECE_MASS, weightedQuantiles
 from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MARS_REGOLITH, MIN_CRATER_SPEED
+from wmpl.Utils.Plotting import histogramEdges
 
 
 # Fates of the main fragment at a ground elevation (see the module description)
@@ -258,6 +260,40 @@ def summarizeFates(fates, weights):
     return out
 
 
+def otherDarkPieces(data):
+    """ Pieces of at least 1 g of the fragments other than the main one whose ablation ends in the air, at every
+    ground elevation of every run of a Monte Carlo (which counts them together with the main fragment): the share of
+    the runs and of the surface with at least one (mean and standard error over the runs), and the distributions
+    (5/16/50/84/95 %, weighted by the surface area) of their number and total mass where there is one.
+
+    Arguments:
+        data: [dict] Monte Carlo runs (loadMonteCarlo).
+
+    Return:
+        [dict] 'any' (p, se), 'number' and 'mass_kg' (quantiles).
+
+    """
+
+    weights = data['level_weights']
+    n = len(data['ls'])
+    quants = (0.05, 0.16, 0.5, 0.84, 0.95)
+
+    # The main fragment is one of the pieces whose ablation ends above the ground where its state is dark
+    main = (data['state'] == OUTCOMES.index('dark')) & (data['main_mass_kg'] >= MIN_PIECE_MASS)
+    number = data['n_pieces_dark'] - main.astype(np.int64)
+    mass = data['mass_pieces_dark_kg'] - np.where(main, data['main_mass_kg'], 0.0)
+
+    per_run = (number > 0).astype(np.float64).dot(weights)
+    some = number > 0
+    w = np.broadcast_to(weights, some.shape)[some]
+
+    return {
+        'any': {'p': float(np.mean(per_run)), 'se': float(np.std(per_run, ddof=1)/math.sqrt(n))},
+        'number': weightedQuantiles(number[some], w, quants) if np.any(some) else [None]*len(quants),
+        'mass_kg': weightedQuantiles(mass[some], w, quants) if np.any(some) else [None]*len(quants),
+        }
+
+
 def writeSummary(summaries, out_dir):
     """ Table 11 (CSV and JSON): one column per Monte Carlo. """
 
@@ -268,13 +304,13 @@ def writeSummary(summaries, out_dir):
     labels = list(summaries.keys())
     rows = [('Runs', [summaries[lab]['n_runs'] for lab in labels])]
     names = {'ablating': 'Main mass reaches the ground still ablating (%)',
-        'dark_any': 'Ablation ends in the air, dark flight to the ground (%)',
-        'dark_fast': '  ... landing at 1.5 km/s or faster, impactor destroyed (%)',
-        'dark_crater': '  ... landing at 0.5-1.5 km/s, hypervelocity crater (%)',
-        'dark_soft': '  ... landing slower than 0.5 km/s, no crater: a meteorite (%)',
+        'dark_any': 'Main mass: ablation ends in the air, dark flight to the ground (%)',
+        'dark_fast': '  ... main mass landing at 1.5 km/s or faster, impactor destroyed (%)',
+        'dark_crater': '  ... main mass landing at 0.5-1.5 km/s, hypervelocity crater (%)',
+        'dark_soft': '  ... main mass landing slower than 0.5 km/s, no crater: a meteorite (%)',
         'escaped': 'Main mass leaves the atmosphere (%)',
-        'climbing': 'Ablation ends while climbing, not flown (%)',
-        'crater': 'Impact of at least 0.5 km/s, a crater (%)'}
+        'climbing': 'Main mass: ablation ends while climbing, not flown (%)',
+        'crater': 'Main mass: impact of at least 0.5 km/s, a crater (%)'}
     for key, label in names.items():
         rows.append((label, ['{:.1f} +- {:.1f}'.format(100*summaries[lab]['fates'][key]['p'],
             100*summaries[lab]['fates'][key]['se']) for lab in labels]))
@@ -282,18 +318,30 @@ def writeSummary(summaries, out_dir):
     def _q(values, fmt):
         return ' / '.join('-' if v is None else fmt.format(v) for v in (values[0], values[2], values[4]))
 
-    for key, label, fmt in (('dark_landing_speed_kms', 'Dark-flight landing speed (km/s)', '{:.2f}'),
-        ('dark_landing_angle_deg', 'Dark-flight landing angle from the horizontal (deg)', '{:.0f}'),
-        ('dark_flight_time_s', 'Dark-flight duration (s)', '{:.0f}'),
-        ('dark_flight_distance_km', 'Dark-flight ground distance (km)', '{:.1f}'),
-        ('impact_speed_kms', 'Impact speed of the craters (km/s)', '{:.2f}'),
-        ('crater_m_williams2014', 'Crater rim diameter, Williams et al. 2014 regolith (m)', '{:.2f}'),
-        ('crater_m_kite2014', 'Crater rim diameter, Kite et al. 2014 regolith (m)', '{:.2f}')):
+    for key, label, fmt in (('dark_landing_speed_kms', 'Main mass: dark-flight landing speed (km/s)', '{:.2f}'),
+        ('dark_landing_angle_deg', 'Main mass: dark-flight landing angle from the horizontal (deg)', '{:.0f}'),
+        ('dark_flight_time_s', 'Main mass: dark-flight duration (s)', '{:.0f}'),
+        ('dark_flight_distance_km', 'Main mass: dark-flight ground distance (km)', '{:.1f}'),
+        ('impact_speed_kms', 'Main mass: impact speed of its craters (km/s)', '{:.2f}')) \
+        + tuple(('crater_m_' + name, 'Crater rim diameter of the main mass, {:s} (m)'.format(REGOLITH_NAMES[name]),
+            '{:.2f}') for name in TABLE11_REGOLITH):
         rows.append((label + ' 5/50/95%', [_q(summaries[lab][key], fmt) for lab in labels]))
 
     for name in TABLE11_REGOLITH:
-        rows.append(('Crater of at least 1 m, {:s} (% of the runs and of the surface)'.format(REGOLITH_NAMES[name]),
-            ['{:.1f}'.format(100*summaries[lab]['fates']['crater_1m_' + name]['p']) for lab in labels]))
+        rows.append(('Crater of the main mass of at least 1 m, {:s} (% of the runs and of the surface)'.format(
+            REGOLITH_NAMES[name]), ['{:.1f}'.format(100*summaries[lab]['fates']['crater_1m_' + name]['p'])
+            for lab in labels]))
+
+    # The pieces of the other fragments whose ablation ends in the air (not flown)
+    if all('other_pieces_dark' in summaries[lab] for lab in labels):
+        others = [summaries[lab]['other_pieces_dark'] for lab in labels]
+        rows.append(('Other pieces of at least 1 g ending their ablation in the air, at least one (% of the runs '
+            'and of the surface)', ['{:.1f} +- {:.1f}'.format(100*o['any']['p'], 100*o['any']['se'])
+            for o in others]))
+        rows.append(('  ... their number, where there is one, 5/50/95%', [_q(o['number'], '{:.3g}')
+            for o in others]))
+        rows.append(('  ... their total mass (kg), where there is one, 5/50/95%', [_q(o['mass_kg'], '{:.3g}')
+            for o in others]))
 
     with open(os.path.join(out_dir, 'table11_darkflight_craters.csv'), 'w', newline='') as f:
         writer = csv.writer(f)
@@ -307,7 +355,7 @@ REGOLITH_NAMES = {'williams2014': 'Williams et al. 2014 regolith', 'kite2014': '
     'collins2022': 'Collins et al. 2022 soil'}
 
 # Target parameter sets of table 11 (the crater clusters, PlanetEntryClusters, use the soil of Collins et al. 2022)
-TABLE11_REGOLITH = ('williams2014', 'kite2014')
+TABLE11_REGOLITH = ('williams2014', 'kite2014', 'collins2022')
 
 # Colors of the fates in figure 20
 FATE_COLORS ={'ablating': '#e34948', 'dark_fast': '#f0875a', 'dark_crater': '#f5c08a', 'dark_soft': '#2a78d6',
@@ -372,8 +420,10 @@ def makeDarkFlightFigure(results, out_dir):
     ax.legend(fontsize=7.5, frameon=False, loc='upper center', bbox_to_anchor=(0.5, -0.16), ncol=1)
     _panelLabel(ax, 'b')
 
+    # Bins over all the craters of every Monte Carlo and mode
     ax = axes[2]
-    bins = np.linspace(0, 3, 31)
+    bins = histogramEdges(np.concatenate([fates['crater_m']['williams2014'].ravel()
+        for _, fates, _ in results.values()]), 40)
     for label, (summ, fates, weights) in results.items():
         diam = fates['crater_m']['williams2014']
         ok = np.isfinite(diam)
@@ -442,6 +492,7 @@ def darkFlightStudy(study, mc_dir, out_dir, odf_python, odf_path=None, mode='k_m
             else None,
         'handover_decel_ratio_max_dev': float(np.max(np.abs(dark['decel_ratio0'] - 1))) if n_dark else None,
         'opendf_path': str(dark['opendf_path'])})
+    summary['other_pieces_dark'] = otherDarkPieces(data)
 
     return summary, fates, weights
 
