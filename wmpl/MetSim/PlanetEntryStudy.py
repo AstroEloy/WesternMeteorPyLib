@@ -18,7 +18,7 @@ local time, dust storm and other scenarios, wmpl/share/mars_mcd/atmospheres), th
 new crater clusters (wmpl/share/mars_crater_catalogs). See their README files.
 
 Every step writes its log to <out>/logs/<step>.log. <out>/study_manifest.json records the inputs with their SHA-256,
-the code (path and git commit), the settings, and for every step its command, times and exit status. The study
+the code (path and git commit), the settings, and for every step its command, code, times and exit status. The study
 stops at the first step that fails. A step whose inputs come from earlier steps (visibility, dark flight, clusters)
 can be run alone on the outputs of a previous study in the same <out>.
 
@@ -101,10 +101,12 @@ ATM_VARIANTS = (
     ('Local time (Ls 160, climatology)', '15 h', 'MCD6.2_0N0E_Ls160_clim_ave_solar_LT15_above_areoid.csv', 0, ''),
     )
 
-# Other profiles compared with the nominal one in figure 2: (label, key or file in the sites directory, offset)
+# Other profiles compared with the nominal one in figure 2: (label, key or file in the sites directory, offset).
+#   The ground of a site in its label is above the mean surface, as the heights of the figure (the ground above the
+#   areoid, -4.85 and +4.40 km, plus the offset)
 COMPARE = (('MCD 6.1 at 0 N 0 E (Vovk et al. 2026)', 'mcd61', -949),
-    ('MCD 6.2, low site (ground -4.85 km)', 'MCD6.2_low_0.1N_326.4E_Ls160_LT00_above_areoid.csv', 551),
-    ('MCD 6.2, high site (ground +4.40 km)', 'MCD6.2_high_5.4N_238.9E_Ls160_LT00_above_areoid.csv', 551))
+    ('MCD 6.2, low site (ground -4.30 km)', 'MCD6.2_low_0.1N_326.4E_Ls160_LT00_above_areoid.csv', 551),
+    ('MCD 6.2, high site (ground +4.95 km)', 'MCD6.2_high_5.4N_238.9E_Ls160_LT00_above_areoid.csv', 551))
 
 
 def shareDir():
@@ -357,13 +359,15 @@ def runStudy(fit, pickle, out, lc=None, steps=None, n=4000, n_storm=1500, worker
 
     runner = runner or subprocessRunner(niceness)
 
+    # Every step records the code it ran with (the steps of a study can be run at different times)
     for step in steps:
         log_path = os.path.join(out, 'logs', step + '.log')
         start = time.time()
+        code = codeVersion()
         print("=== {:s} ({:s})".format(step, datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')), flush=True)
         status = runner(commands[step], log_path, env)
         manifest['steps'][step] = {'command': commands[step], 'log': log_path, 'exit_status': status,
-            'started': datetime.datetime.fromtimestamp(start, datetime.timezone.utc).isoformat(),
+            'code': code, 'started': datetime.datetime.fromtimestamp(start, datetime.timezone.utc).isoformat(),
             'seconds': round(time.time() - start, 1)}
         with open(manifest_path, 'w') as f:
             json.dump(manifest, f, indent=2)

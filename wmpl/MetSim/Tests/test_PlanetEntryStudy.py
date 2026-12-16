@@ -81,7 +81,7 @@ def test_step_commands():
     fig = cmds['figures']
     compare = [fig[k + 1].split('|') for k, arg in enumerate(fig) if arg == '--compare']
     assert [(c[0], c[2]) for c in compare] == [('MCD 6.1 at 0 N 0 E (Vovk et al. 2026)', '-949'),
-        ('MCD 6.2, low site (ground -4.85 km)', '551'), ('MCD 6.2, high site (ground +4.40 km)', '551')]
+        ('MCD 6.2, low site (ground -4.30 km)', '551'), ('MCD 6.2, high site (ground +4.95 km)', '551')]
     variants = [fig[k + 1].split('|') for k, arg in enumerate(fig) if arg == '--atm-variant']
     assert len(variants) == 15 and variants[0][2] == 'nominal'
     assert [v[1] for v in variants if v[-1] == 'poly'] == ['MCD 6.2, 6th order polynomial',
@@ -154,6 +154,7 @@ def test_run_study_records_and_stops():
         assert [manifest['steps'][s]['exit_status'] for s in called] == [0, 0, 3]
         saved = json.load(open(os.path.join(out, 'study_manifest.json')))
         assert saved['steps']['triggers']['exit_status'] == 3 and 'monte_carlo' not in saved['steps']
+        assert all(saved['steps'][s]['code'] == saved['code'] for s in called)
         assert saved['inputs']['fit']['sha256'] == _sha('fit.json')
         assert saved['inputs']['light_curve']['sha256'] == _sha('lc.csv')
 
