@@ -141,11 +141,15 @@ class Constants(object):
         self.rho_grain = 3000
 
 
-        # Luminous efficiency type (1 - 9, see luminousEfficiency function)
+        # Luminous efficiency type (1 - 10, see luminousEfficiency function)
         self.lum_eff_type = 0
 
         # Constant luminous efficiency (percent), or that of type 9 at 15 km/s
         self.lum_eff = 0.7
+
+        # Radiate the deceleration term of the light only for the net loss of speed, the deceleration by the
+        #   air less the gain from gravity along the path, as in the iron model of Borovicka et al. (2026)
+        self.lum_net_deceleration = False
 
         # Mean atomic mass of a meteor atom, kg (Jones 1997)
         self.mu = 23*1.66*1e-27

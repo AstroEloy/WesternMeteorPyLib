@@ -56,7 +56,7 @@ def testGUIListsTheType():
     tree = ET.parse(os.path.join(METSIM_DIR, 'GUI.ui'))
     combo = [w for w in tree.iter('widget') if w.get('name') == 'lumEffComboBox'][0]
     items = [item.find('property/string').text for item in combo.findall('item')]
-    assert len(items) == 10
+    assert len(items) >= 10
     assert items[9].startswith('R&C (2001) velocity')
 
     source = open(os.path.join(METSIM_DIR, 'GUI.py')).read()

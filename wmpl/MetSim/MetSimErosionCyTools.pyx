@@ -623,6 +623,9 @@ cpdef double luminousEfficiency(int lum_eff_type, double lum_eff, double vel, do
             8 - Pecina & Ceplecha (1983)
             9 - Revelle & Ceplecha (2001) velocity function without the mass term, lum_eff at 15 km/s
                 (the custom efficiency of Borovicka's fireball model, e.g. 4 % for 2023 CX1)
+            10 - Borovicka et al. (2026) iron meteoroids, velocity function without a mass term (The 2026
+                iron meteorite fall near Zadzim (Poland) and atmospheric ablation of iron meteoroids, A&A,
+                arXiv:2611.32268, Eq. 1)
         lum_eff: [double] Value of the constant luminous efficiency (percent), or of type 9 at 15 km/s.
         vel: [double] Velocity (m/s).
         mass: [double] Mass (kg).
@@ -774,6 +777,21 @@ cpdef double luminousEfficiency(int lum_eff_type, double lum_eff, double vel, do
     # Revelle & Ceplecha (2001) velocity function, scaled to lum_eff at 15 km/s
     elif lum_eff_type == 9:
         return lum_eff/100.0*exp(revelleCeplechaVelocity(vel) - revelleCeplechaVelocity(15000.0))
+
+    # Borovicka et al. (2026) - iron meteoroids, Eq. 1, in four velocity intervals and without a mass term
+    elif lum_eff_type == 10:
+
+        if vel < 6000.0:
+            return 2.12*pow(vel/6000.0, 6.0)/100.0
+
+        elif vel < 12000.0:
+            return 12.0*pow(vel/12000.0, 2.5)/100.0
+
+        elif vel < 20000.0:
+            return vel/1000.0/100.0
+
+        else:
+            return 20.0*pow(vel/20000.0, 0.5)/100.0
 
 
 
@@ -1504,6 +1522,9 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
     # Surface gravity of the simulated planet (that of the hooks for constants made before it was an option)
     cdef double G0 = getattr(const_obj, 'G0', hooks.G0)
 
+    # Light of the deceleration from the net loss of speed (see Constants)
+    cdef bint lum_net_deceleration = getattr(const_obj, 'lum_net_deceleration', False)
+
     # Distance of the beginning from the centre of the Earth times the cosine of the zenith angle, from which
     #   the local zenith angle of the path is computed, which is also the length along the path of its perigee
     cdef double r_cos_zc = (h_init + r_earth)*cos(zenith_angle)
@@ -1702,6 +1723,12 @@ def ablateAllCy(list fragments, const_obj, bint compute_wake, wake_heights_queue
         # Take the luminous efficiency in the middle of the step, used to weight the efficiencies of the
         #   fragments in the output
         tau = luminousEfficiency(lum_eff_type, lum_eff, (v_start + frag.v)/2, (m_start + frag.m)/2)
+
+        # Radiate only the net loss of speed by the deceleration if set, the deceleration by the air less the
+        #   gain from gravity along the descending path
+        if lum_net_deceleration and (velocity_change < 0) and (cos_z > 0) and (energy_step > 0):
+            energy_step -= tau*(m_start + frag.m)/2*(v_start + frag.v)/2*min(-velocity_change, gv*cos_z*dt)
+            energy_step = max(energy_step, 0.0)
 
         # Compute the luminosity for one grain/fragment, from the ablated mass and the deceleration by the
         #   air, as the energy radiated over the step (from its substeps) divided by the step
