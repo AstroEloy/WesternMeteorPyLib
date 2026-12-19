@@ -164,19 +164,67 @@ def loadCompareProfile(spec):
     return label, ht + float(offset), rho
 
 
-def publishedLag(results, traj, dt):
-    """ Simulated lag of the brightest point from the observed begin height, relative to the observed initial
-    speed (convention of the Winchcombe paper plots). Returns heights (m, descending) and lags (m). """
+def heightTimeLag(results, traj):
+    """ Lag of the simulation and of the observations from the times at which they reach each height, as
+    dynamicsResiduals compares them. Heights and times are the same in the inertial frame of the observations
+    and in the frame of the ground in which MetSim flies, so the comparison holds whether a fit was made relative
+    to the ground or not, with or without gravity. The length at a height is taken along the straight line of the
+    trajectory from its begin point, and the lag is that length less the observed initial speed times the time.
+    The simulated times are shifted by the median difference to the observed times.
 
-    mask = results.brightest_height_arr <= traj.rbeg_ele
-    ht = results.brightest_height_arr[mask]
-    length = results.brightest_length_arr[mask]
-    lag = length - length[0] - traj.orbit.v_init*np.arange(len(length))*dt
+    Arguments:
+        results: [SimulationResults object] Simulation of the Earth fit.
+        traj: [Trajectory object] Trajectory with the observations.
 
-    # Keep the descending part (interpolation needs monotonic heights)
-    keep = np.r_[True, np.diff(ht) < 0]
+    Return:
+        (ht_sim, lag_sim, obs_lags):
+            - ht_sim: [ndarray] Heights of the leading fragment down to its lowest point (m, descending).
+            - lag_sim: [ndarray] Simulated lag at those heights (m).
+            - obs_lags: [list] Per station, the heights of its used points within the simulation (m), their lags
+                (m) and their lag residuals, observed - simulated (m).
+    """
 
-    return ht[keep], lag[keep]
+    time_arr, ht, vel, _ = trackToLowest(results)
+
+    # Length along the straight line of the trajectory from its begin point down to a height
+    r_beg = results.const.r_earth + traj.rbeg_ele
+    sin_zc, cos_zc = np.sin(traj.orbit.zc), np.cos(traj.orbit.zc)
+
+    def _lineLength(ht_query):
+        r_query = results.const.r_earth + np.asarray(ht_query)
+        return r_beg*cos_zc - np.sqrt(np.maximum(r_query**2 - (r_beg*sin_zc)**2, 0.0))
+
+    # Times at which the simulation reaches the observed heights
+    per_station = []
+    for obs in traj.observations:
+
+        if getattr(obs, 'ignore_station', False):
+            continue
+
+        mask = np.array(obs.ignore_list) == 0
+        ht_obs = np.array(obs.model_ht)[mask]
+        time_obs = np.array(obs.time_data)[mask]
+
+        within = (ht_obs >= np.min(ht)) & (ht_obs <= np.max(ht))
+        time_sim = np.interp(ht_obs[within], ht[::-1], time_arr[::-1])
+        vel_sim = np.interp(ht_obs[within], ht[::-1], vel[::-1])
+
+        per_station.append((ht_obs[within], time_obs[within], time_obs[within] - time_sim, vel_sim))
+
+    # One common time offset between the simulation and the observations
+    offset = np.median(np.concatenate([dt for _, _, dt, _ in per_station]))
+
+    # The simulated lag, and the observed lags with their residuals in time converted to distance
+    v_ref = traj.orbit.v_init
+    lag_sim = _lineLength(ht) - v_ref*(time_arr + offset)
+
+    obs_lags = []
+    for ht_obs, time_obs, dt, vel_sim in per_station:
+        lag_obs = _lineLength(ht_obs) - v_ref*time_obs
+        obs_lags.append((ht_obs, lag_obs, -(dt - offset)*vel_sim))
+
+
+    return ht, lag_sim, obs_lags
 
 
 def mainEnd(results):
@@ -243,23 +291,23 @@ def figEarthReference(study, out_dir):
     _panelLabel(ax_mag, 'a', 'Light curve')
 
     # (b) Lag and (c) residuals, all trajectory stations
-    ht_sim, lag_sim = publishedLag(res, traj, study.const_earth.dt)
+    ht_sim, lag_sim, obs_lags = heightTimeLag(res, traj)
     first = True
     max_resid = 0.0
     obs_ht = [] if lc is None else [h/1000 for site in lc.sites for h in lc.height_data[site]]
-    for obs in traj.observations:
-        m = obs.ignore_list == 0
-        h = obs.model_ht[m]
-        lag = obs.lag[m]
-        ok = (h <= ht_sim.max()) & (h >= ht_sim.min())
-        resid = lag[ok] - np.interp(h[ok], ht_sim[::-1], lag_sim[::-1])
+    for h, lag, resid in obs_lags:
 
         ax_lag.scatter(lag/1000, h/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6,
-            label='Observed ({:d} stations)'.format(len(traj.observations)) if first else None)
-        ax_res.scatter(resid/1000, h[ok]/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6)
+            label='Observed ({:d} stations)'.format(len(obs_lags)) if first else None)
+        ax_res.scatter(resid/1000, h/1000, s=8, marker='x', color=COLOR_OBS, linewidths=0.6)
         max_resid = max(max_resid, float(np.max(np.abs(resid), initial=0))/1000)
         obs_ht += list(h/1000)
         first = False
+
+    # The simulated lag over the heights of the observations
+    ht_obs_all = np.concatenate([h for h, _, _ in obs_lags])
+    in_obs = (ht_sim <= np.max(ht_obs_all)) & (ht_sim >= np.min(ht_obs_all))
+    ht_sim, lag_sim = ht_sim[in_obs], lag_sim[in_obs]
 
     ax_lag.plot(lag_sim/1000, ht_sim/1000, color=COLOR_EARTH, linewidth=1.8, label='MetSim fit (reference)')
     ax_lag.set_xlabel('Lag (km)')
