@@ -12,15 +12,14 @@ its constants and the entries triggered by the dynamic pressure (see MetSimErosi
 
 Entry conditions:
     - Start height: the height at which the planet's atmosphere has the density of the Earth start height.
-    - Entry speed: the heliocentric orbit of the meteoroid is intersected with the planet's orbit. The nominal
-      speed assumes a circular planet orbit at the planet's semi-major axis (the approach of Vovk et al. 2026, the
-      orbital routines are adapted from M. Vovk's Planet_Vel.py). The planet's orbital eccentricity is covered by an
-      envelope: the encounter speed is computed at every heliocentric distance where both orbits can meet, with the
-      planet's real radial and transverse velocity, and the slowest and fastest cases are simulated as well. The
-      envelope takes the encounter at a node of the meteoroid orbit (as for random orientations of the orbit),
-      while the nominal speed uses the real orientation, where the orbit crosses the planet's semi-major axis, off
-      the node for an inclined orbit: for orbits inclined by more than a few degrees the nominal speed can fall
-      outside the envelope, which is then reported.
+    - Entry speed: a meteoroid can only meet the planet at a node of its orbit, so the encounter speed depends
+      only on a, e and i. The nominal speed is the Opik speed for a planet on a circular orbit at its semi-major
+      axis (the Tisserand parameter, as wmpl.Utils.PlanetEncounter.planetEntrySpeed in WMPL master). The planet's
+      orbital eccentricity is covered by an envelope: the encounter speed at a node is computed at every
+      heliocentric distance where both orbits can meet, with the planet's real radial and transverse velocity, and
+      the slowest and fastest cases are simulated as well. The speed where the orbit, with its real orientation,
+      crosses the planet's semi-major axis (the approach of Vovk et al. 2026, the orbital routines adapted from M.
+      Vovk's Planet_Vel.py) is only reported: off the node, it is too slow for an inclined orbit.
     - Zenith angle: the apparent zenith angle of the radiant of the trajectory solution (orbit.zc) is kept at the
       begin height of the trajectory (traj.rbeg_ele) and carried to the planet start height along a straight path
       with the planet radius (zenithAngleAtSimulationBegin). It is not the zenith angle of the Earth fit at its own
@@ -1861,7 +1860,7 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
     # Encounter speed
     orbit = traj.orbit
     v_inf_out, v_inf_in = encounterSpeedCircular(orbit.a, orbit.e, orbit.i, orbit.peri, orbit.node, planet['a'])
-    v_inf_nominal = 0.5*(v_inf_out + v_inf_in)
+    v_inf_nominal = encounterSpeedOpik(orbit.a, orbit.e, orbit.i, planet['a'])
     env = encounterSpeedEnvelope(orbit.a, orbit.e, orbit.i, planet['a'], planet['e'])
 
     def _vEntry(v_inf):
@@ -1875,8 +1874,9 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
         'earth_observed_v_g_kms': orbit.v_g/1000,
         'v_inf_outbound_kms': v_inf_out/1000,
         'v_inf_inbound_kms': v_inf_in/1000,
-        'v_inf_opik_kms': encounterSpeedOpik(orbit.a, orbit.e, orbit.i, planet['a'])/1000,
+        'v_inf_opik_kms': v_inf_nominal/1000,
         'v_entry_nominal_kms': _vEntry(v_inf_nominal)/1000,
+        'v_entry_crossing_kms': _vEntry(0.5*(v_inf_out + v_inf_in))/1000,
         'v_inf_envelope_kms': [env['v_inf_min']/1000, env['v_inf_max']/1000],
         'envelope_r_au': [env['r_min_au'], env['r_max_au']],
         'v_entry_envelope_kms': [_vEntry(env['v_inf_min'])/1000, _vEntry(env['v_inf_max'])/1000],
@@ -1886,8 +1886,8 @@ def setupStudy(json_path, pickle_path, lc_path=None, planet_name='Mars', atm_csv
         }
 
     if not kinematics['nominal_inside_envelope']:
-        print("WARNING: the nominal encounter speed ({:.2f} km/s, at the crossing of the semi-major axis of the planet)"
-            " is outside the envelope of the encounters at a node ({:.2f}-{:.2f} km/s): the orbit is inclined".format(
+        print("WARNING: the nominal encounter speed ({:.2f} km/s, at a node on the circular orbit of the planet) is "
+            "outside the envelope of the encounters at a node ({:.2f}-{:.2f} km/s)".format(
             v_inf_nominal/1000, env['v_inf_min']/1000, env['v_inf_max']/1000))
 
     ### ###
