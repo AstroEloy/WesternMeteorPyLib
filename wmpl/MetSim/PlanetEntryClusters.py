@@ -42,16 +42,18 @@ Steps, for every run of the Monte Carlo (rerun with the same sampled conditions,
       hand-over.) A piece whose ablation ends while it climbs (a grazing path past its lowest point), in any of
       its passes, is not flown and makes neither a crater nor a meteorite: OpenDarkflight integrates in height
       downwards and its speed grows without limit; they are counted in the summary.
-    - Craters: PlanetEntryCraters at every impact of at least 0.5 km/s, with the weak soil of Collins et al. (2022)
-      (nominal; also the regolith of Williams et al. 2014 and Kite et al. 2014). Craters that overlap are merged
-      into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 + R2) (Collins et
-      al. 2022, equation 13), and only craters of at least 1 m are counted, as in the HiRISE mapping of the new
-      crater clusters (Neidhart et al. 2023); a 0.5 m limit is also given, for the sub-metre craters mapped by
-      Podobnaya et al. (2026). With --min-crater, the craters smaller than it (e.g. the 10^5 craters of 0.2 m of
-      the gram grains of an eroding fragment, which cannot reach the counted sizes) are neither merged nor counted,
-      and their number and mass are given apart. Craters farther than 2 km from every other crater of the impact
-      are a separate impact site (the largest dispersion of the observed clusters is 1.9 km); the properties are
-      those of the site of the largest crater.
+    - Craters: PlanetEntryCraters at every impact of at least 0.5 km/s, with the weak soil of Collins et al.
+      (2022) (nominal; also the regolith of Williams et al. 2014 and Kite et al. 2014, and with --targets the
+      bedrock or a layer of regolith over it, see PlanetEntryCraters.targetKeywords). Craters that overlap are
+      merged into one of the summed volume when their centres are closer than 0.75 max(R1, R2) + 0.25 (R1 +
+      R2) (Collins et al. 2022, equation 13), and only craters of at least 1 m are counted, as in the HiRISE
+      mapping of the new crater clusters (Neidhart et al. 2023); a 0.5 m limit is also given, for the
+      sub-metre craters mapped by Podobnaya et al. (2026). With --min-crater, the craters smaller than it
+      (e.g. the 10^5 craters of 0.2 m of the gram grains of an eroding fragment, which cannot reach the
+      counted sizes) are neither merged nor counted, and their number and mass are given apart. Craters
+      farther than 2 km from every other crater of the impact are a separate impact site (the largest
+      dispersion of the observed clusters is 1.9 km); the properties are those of the site of the largest
+      crater.
     - Cluster properties (Neidhart et al. 2023, Table 1): number of craters N_c, largest crater D_max, effective
       diameter D_eff = (sum D^3)^(1/3), dispersion d_med (median distance between all pairs of craters) and f_L, the
       fraction of craters larger than D_max/2. Every ground elevation of every run is one impact: none (no crater),
@@ -134,7 +136,7 @@ from wmpl.MetSim.PlanetEntryMonteCarlo import loadMonteCarlo, loadAtmosphereSour
     levelOutcomes, crossedLevel, weightedQuantiles, MIN_PIECE_MASS
 from wmpl.MetSim.PlanetEntryDarkFlight import rebuildAtmosphere, nominalTemperature, runOpenDarkflight, DARK_TOP, \
     REGOLITH_NAMES
-from wmpl.MetSim.PlanetEntryCraters import craterDiameter, MIN_CRATER_SPEED
+from wmpl.MetSim.PlanetEntryCraters import craterDiameter, targetKeywords, targetLabel, MIN_CRATER_SPEED
 from wmpl.MetSim.PlanetEntryDarkFlightFast import flyCasesFast, FLIGHTS_SOURCE
 from wmpl.MetSim.PlanetEntryStudy import fileDigest
 
@@ -1297,7 +1299,8 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
         dark_res: [dict] OpenDarkflight results of its dark pieces, arrays (n_dark, n_levels): 'vel_ms', 'angle_deg',
             'along_m', 'cross_m'.
         levels: [ndarray] Ground elevations (m).
-        soils: [list] (C_S, soil) combinations to evaluate.
+        soils: [list] (C_S, soil) combinations to evaluate, the soil a target name of
+            PlanetEntryCraters.targetKeywords.
         rng_seed: [list] Seed of the separation azimuths of the run.
 
     Keyword arguments:
@@ -1327,10 +1330,10 @@ def runCraters(p, dark_res, levels, soils, rng_seed, min_diams=(MIN_CRATER_MAPPE
 
     # Craters of the arrivals and of the dark flights, per soil (independent of C_S)
     soil_names = sorted(set(s for _, s in soils))
-    crat_a = {s: craterDiameter(a['mass'], a['velocity'], 90 - np.degrees(a['zenith']), p['rho'], params=s)
-        for s in soil_names}
+    crat_a = {s: craterDiameter(a['mass'], a['velocity'], 90 - np.degrees(a['zenith']), p['rho'],
+        **targetKeywords(s)) for s in soil_names}
     crat_d = {s: craterDiameter(np.asarray(d['mass'], dtype=np.float64)[:, None], dark_res['vel_ms'],
-        dark_res['angle_deg'], p['rho'], params=s) for s in soil_names}
+        dark_res['angle_deg'], p['rho'], **targetKeywords(s)) for s in soil_names}
 
     # The craters (one per fragment and per grain) of the arrival records and of the dark pieces: the record of each,
     #   and the separation of each grain (of a dark grain, the azimuth of its own separation)
@@ -1691,10 +1694,13 @@ def writeTable(summaries, observed, out_dir):
 
     rows.append(('Other soils (craters of at least 1 m, C_S = {:g}): clusters, single craters (%)'.format(
         NOMINAL_COEFF), ['']*len(labels), ''))
-    for soil in OTHER_SOILS:
+    extra = sorted(set(c['soil'] for lab in labels for c in summaries[lab]['combos'].values()) \
+        - set(OTHER_SOILS + (NOMINAL_SOIL,)))
+    for soil in OTHER_SOILS + tuple(extra):
         k = _key(NOMINAL_COEFF, soil, MIN_CRATER_MAPPED)
-        rows.append(('  ' + REGOLITH_NAMES[soil], ['{:.1f}, {:.1f}'.format(100*summaries[lab]['combos'][k]['cluster']
-            ['p'], 100*summaries[lab]['combos'][k]['single']['p']) for lab in labels], ''))
+        rows.append(('  ' + REGOLITH_NAMES.get(soil, targetLabel(soil)), ['{:.1f}, {:.1f}'.format(
+            100*summaries[lab]['combos'][k]['cluster']['p'], 100*summaries[lab]['combos'][k]['single']['p'])
+            for lab in labels], ''))
 
     rows.append(('Meteorites: pieces landing slower than 0.5 km/s, at least one (%)',
         [_pct(summaries[lab]['meteorites']['at_least_one']) for lab in labels], ''))
@@ -1939,8 +1945,16 @@ def blockMap(path, j):
         return {q: npz['map_' + q][start:start + sizes[j]] for q in MAP_KEYS}
 
 
+def defaultCombos(targets=()):
+    """ The (C_S, soil) combinations of the crater stage: every C_S with the nominal soil, the other soils at
+    the nominal C_S, and the targets (names of PlanetEntryCraters.targetKeywords) at the nominal C_S. """
+
+    return [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS] \
+        + [(NOMINAL_COEFF, s) for s in targets if s not in OTHER_SOILS + (NOMINAL_SOIL,)]
+
+
 def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_model, out_dir, odf_python,
-    odf_path=None, n_workers=3, nproc=3, rerun=False, min_crater=None, done=None):
+    odf_path=None, n_workers=3, nproc=3, rerun=False, min_crater=None, done=None, combos=None):
     """ The crater clusters of some runs of a Monte Carlo: their pieces (rerun, or those saved), dark flights and
     craters. The results are saved in craters_<label><tag>.npz (saveBlock), and used again if made from the same
     pieces file and settings (a long study can be stopped and run again).
@@ -1954,6 +1968,7 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
 
     Keyword arguments:
         done: [ndarray] Ground elevations done in each run (levelsDone), all if None.
+        combos: [list] (C_S, soil) combinations of the craters, defaultCombos() if None.
 
     Return:
         [dict] 'props' and 'n_meteorites' of assembleClusters, 'n_dark', 'n_grains', 'n_climbing' (dark pieces,
@@ -1964,7 +1979,7 @@ def clusterBlock(study, label, tag, runs, data, inputs, log_rho, atm_ht, wind_mo
 
     levels, seed = data['levels_m'], int(data['seed'])
     k0 = int(np.argmin(np.abs(levels)))
-    combos = [(c_s, NOMINAL_SOIL) for c_s in SEPARATION_COEFFS] + [(NOMINAL_COEFF, s) for s in OTHER_SOILS]
+    combos = defaultCombos() if combos is None else [(float(c_s), str(soil)) for c_s, soil in combos]
     done = np.ones((len(runs), len(levels)), dtype=bool) if done is None else np.asarray(done, dtype=bool)
 
     pieces_path = os.path.join(out_dir, 'pieces_{:s}{:s}.npz'.format(label, tag))
@@ -2054,12 +2069,14 @@ def joinBlocks(parts):
 
 
 def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=None, n_workers=3, nproc=3,
-    n_runs=None, rerun=False, max_pieces=MAX_BLOCK_PIECES, min_crater=None, high_above=None, high_every=None):
+    n_runs=None, rerun=False, max_pieces=MAX_BLOCK_PIECES, min_crater=None, high_above=None, high_every=None,
+    combos=None):
     """ Crater clusters of the climatology Monte Carlo saved in mc_dir (see the module description). The runs are done
     in blocks of at most max_pieces dark pieces (one block for a fit with few of them, whose files have no block in
     their names). The craters smaller than min_crater (m) are neither merged nor counted (runCraters). With
     high_above (m), the ground above it is done in one run in high_every only (levelsDone), each elevation there
-    counting as the mean over those runs (cellWeights).
+    counting as the mean over those runs (cellWeights). combos: the (C_S, soil) combinations of the craters
+    (defaultCombos() if None).
 
     Return:
         [dict] 'summary' (summarizeClusters), 'props' (arrays per combination), 'weights' (of every run at every
@@ -2095,7 +2112,7 @@ def clusterStudy(study, label, mc_dir, wind_dir, out_dir, odf_python, odf_path=N
                 flush=True)
         parts.append(clusterBlock(study, label, block_tag, runs[first:stop], data, inputs, log_rho, atm_model.ht,
             wind_model, out_dir, odf_python, odf_path=odf_path, n_workers=n_workers, nproc=nproc, rerun=rerun,
-            min_crater=min_crater, done=done[first:stop]))
+            min_crater=min_crater, done=done[first:stop], combos=combos))
     res = joinBlocks(parts)
     props, n_meteorites = res['props'], res['n_meteorites']
     cell_weights = cellWeights(done, weights)
@@ -2212,6 +2229,9 @@ if __name__ == "__main__":
     arg_parser.add_argument('--max-pieces', type=int, default=MAX_BLOCK_PIECES, help="Most dark pieces of the runs of "
         "a block, every grain counted (default %(default)s); the memory goes with the records of the pieces, of up "
         "to hundreds of grains each for a fit with grains of grams.")
+    arg_parser.add_argument('--targets', nargs='+', default=[], help="Other crater targets at the nominal "
+        "C_S: 'rock', a bedrock of PlanetEntryCraters.MARS_ROCK, or 'layered<t>m' (t metres of regolith over "
+        "bedrock).")
     arg_parser.add_argument('--out', required=True, help="Output directory.")
     args = arg_parser.parse_args()
     if ((args.high_above is None) != (args.high_every is None)) or ((args.high_every is not None)
@@ -2228,7 +2248,7 @@ if __name__ == "__main__":
         results[names.get(label, label)] = clusterStudy(study, label, mc_dir, args.winds, args.out,
             args.odf_python, odf_path=args.odf_path, n_workers=args.workers, nproc=args.nproc, n_runs=args.n_runs,
             rerun=args.rerun, max_pieces=args.max_pieces, min_crater=args.min_crater, high_above=args.high_above,
-            high_every=args.high_every)
+            high_every=args.high_every, combos=defaultCombos(args.targets))
 
     observed = observedClusters(args.neidhart, args.podobnaya)
     summaries = {label: res['summary'] for label, res in results.items()}
