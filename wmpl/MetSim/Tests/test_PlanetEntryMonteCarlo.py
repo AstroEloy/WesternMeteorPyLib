@@ -383,3 +383,58 @@ if __name__ == "__main__":
 
     print("All PlanetEntryMonteCarlo tests passed.")
 
+
+
+
+def _shareProfile(name):
+    """ Path of an MCD profile in wmpl/share. """
+
+    share = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'share')
+    for root, _, files in os.walk(share):
+        if name in files:
+            return os.path.join(root, name)
+
+    raise FileNotFoundError(name)
+
+
+
+def testAtmosphereWithLatitudes():
+    """ Without latitude profiles the density does not depend on the latitude. With them it is interpolated
+    linearly in latitude between the two nearest latitudes and held beyond the last one; a dust storm ratio given
+    per latitude is interpolated in the same way. """
+
+    from wmpl.MetSim.PlanetEntryMonteCarlo import MarsAtmosphereModel
+
+    planet = PLANETS['Mars']
+    ls0 = _shareProfile('MCD6.2_0N0E_Ls0_clim_ave_solar_above_areoid.csv')
+    ls90 = _shareProfile('MCD6.2_0N0E_Ls90_clim_ave_solar_above_areoid.csv')
+    ls270 = _shareProfile('MCD6.2_0N0E_Ls270_clim_ave_solar_above_areoid.csv')
+    storm = _shareProfile('MCD6.2_0N0E_Ls270_dust_storm_ave_solar_above_areoid.csv')
+    lt00 = _shareProfile('MCD6.2_0N0E_Ls160_clim_ave_solar_LT00_above_areoid.csv')
+    lt12 = _shareProfile('MCD6.2_0N0E_Ls160_clim_ave_solar_LT12_above_areoid.csv')
+
+    seasons = [(0.0, ls0, 0.0)]
+    local_times = [(0.0, lt00, 0.0), (12.0, lt12, 0.0)]
+
+    # One location: the latitude is ignored
+    one = MarsAtmosphereModel(planet, seasons, local_times, -6000.0, 0.0, dust_storm=(ls270, storm, 0.0))
+    assert np.array_equal(one.logDensity(0.0, 6.0, latitude=50.0), one.logDensity(0.0, 6.0))
+
+    # At 30 N the Ls 90 profile stands for every season: half way at 15 N, the same beyond 30 N
+    lat = MarsAtmosphereModel(planet, seasons, local_times, -6000.0, 0.0, dust_storm=(ls270, storm, 0.0),
+        latitude_seasons=[(30.0, 0.0, ls90, 0.0)], latitude_storms=[(30.0, ls270, ls270, 0.0)])
+    eq = lat.logDensity(0.0, 0.0, latitude=0.0)
+    north = MarsAtmosphereModel(planet, [(0.0, ls90, 0.0)], local_times, -6000.0, 0.0).logDensity(0.0, 0.0)
+    assert np.allclose(eq, one.logDensity(0.0, 0.0))
+    assert np.allclose(lat.logDensity(0.0, 0.0, latitude=15.0), 0.5*(eq + north))
+    assert np.allclose(lat.logDensity(0.0, 0.0, latitude=60.0), north)
+    assert np.allclose(lat.logDensity(0.0, 0.0, latitude=-20.0), eq)
+
+    # The dust storm ratio is 0 at 30 N (the same profile twice) and that of the equator at 0
+    ratio_eq = lat.logDensity(0.0, 0.0, dust_storm=True, latitude=0.0) - eq
+    ratio_15 = lat.logDensity(0.0, 0.0, dust_storm=True, latitude=15.0) - lat.logDensity(0.0, 0.0, latitude=15.0)
+    assert np.allclose(ratio_eq, one.storm_log_ratio)
+    assert np.allclose(ratio_15, 0.5*one.storm_log_ratio)
+
+    # The latitude profiles are kept in the sources
+    assert lat.sources['latitude_seasons'] == [[30.0, 0.0, ls90, 0.0]]

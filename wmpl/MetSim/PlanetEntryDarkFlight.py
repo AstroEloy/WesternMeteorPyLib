@@ -108,7 +108,7 @@ def rebuildAtmosphere(study, mc_dir, levels):
         float(src['dust_storm'][2]))
 
     return MarsAtmosphereModel(study.planet, seasons, local_times, levels[-1] - 500.0, src['season_local_time_h'],
-        dust_storm=storm)
+        dust_storm=storm, latitude_seasons=src['latitude_seasons'], latitude_storms=src['latitude_storms'])
 
 
 def handoverCases(study, data, log_rho, atm_ht):

@@ -293,14 +293,16 @@ def monteCarloAreas(study, mc_dir, n_sub, seed=1, n_workers=None):
 
     levels, _ = terrainLevels(study.terrain['hypsometry'])
     atm_model = MarsAtmosphereModel(study.planet, [tuple(x) for x in src['seasons']],
-        [tuple(x) for x in src['local_times']], levels[-1] - 500.0, src['season_local_time_h'])
+        [tuple(x) for x in src['local_times']], levels[-1] - 500.0, src['season_local_time_h'],
+        latitude_seasons=src['latitude_seasons'])
 
     rng = np.random.default_rng(seed)
     idx = np.sort(rng.choice(len(data['ls']), size=min(n_sub, len(data['ls'])), replace=False))
 
     tasks = []
     for k, i in enumerate(idx):
-        log_rho = atm_model.logDensity(float(data['ls'][i]), float(data['local_time_h'][i]))
+        log_rho = atm_model.logDensity(float(data['ls'][i]), float(data['local_time_h'][i]),
+            latitude=float(data['latitude_deg'][i]))
         tasks.append({'index': k, 'h_init': float(data['h_init_km'][i])*1000,
             'v_init': float(data['v_init_kms'][i])*1000, 'zenith': math.radians(float(data['zenith_deg'][i])),
             'log_rho': log_rho})

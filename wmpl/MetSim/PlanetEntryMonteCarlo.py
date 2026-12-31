@@ -341,20 +341,34 @@ class MarsAtmosphereModel(object):
         dust_storm: [tuple] (climatology csv, dust storm csv, to_areoid) at the same season.
         step: [float] Height step of the grid (m).
         ht_top: [float] Top of the grid (m); profiles are extended exponentially above their top.
+        latitude_seasons: [list] (latitude in deg, Ls in deg, csv path, to_areoid in m) of season profiles at other
+            latitudes, at season_local_time. The profiles of seasons are those of latitude 0. With them the density
+            is interpolated linearly in latitude between the two nearest latitudes, and held at the last latitude
+            beyond it. None by default (one location).
+        latitude_storms: [list] (latitude in deg, climatology csv, dust storm csv, to_areoid) of dust storm
+            profiles at other latitudes, at the season of dust_storm. None by default.
+
+    The diurnal cycle (local_times) is the one of the location of seasons at every latitude.
 
     """
 
     def __init__(self, planet, seasons, local_times, ht_bottom, season_local_time, dust_storm=None, step=100.0,
-        ht_top=250e3):
+        ht_top=250e3, latitude_seasons=None, latitude_storms=None):
 
         self.planet = planet
         self.ht_bottom = ht_bottom
         self.ht_top = ht_top
 
         profiles = {}
+        latitude_seasons = [] if latitude_seasons is None else list(latitude_seasons)
+        latitude_storms = [] if latitude_storms is None else list(latitude_storms)
+
         paths = [(path, to_areoid) for _, path, to_areoid in list(seasons) + list(local_times)]
         if dust_storm is not None:
             paths += [(dust_storm[0], dust_storm[2]), (dust_storm[1], dust_storm[2])]
+        paths += [(path, to_areoid) for _, _, path, to_areoid in latitude_seasons]
+        for _, clim_path, storm_path, to_areoid in latitude_storms:
+            paths += [(clim_path, to_areoid), (storm_path, to_areoid)]
         for path, to_areoid in paths:
             profiles[(path, to_areoid)] = self._load(path, to_areoid)
 
@@ -379,11 +393,34 @@ class MarsAtmosphereModel(object):
         if dust_storm is not None:
             self.storm_log_ratio = _log(dust_storm[1], dust_storm[2]) - _log(dust_storm[0], dust_storm[2])
 
+        # Season profiles at each latitude (latitude 0 from seasons)
+        self.lat_seasons = {}
+        if latitude_seasons:
+            self.lat_seasons[0.0] = (self.season_ls, self.season_log)
+            for lat in sorted(set(float(x[0]) for x in latitude_seasons)):
+                rows = sorted((float(ls), path, float(dz)) for la, ls, path, dz in latitude_seasons
+                    if float(la) == lat)
+                self.lat_seasons[lat] = (np.array([ls for ls, _, _ in rows]),
+                    np.array([_log(path, dz) for _, path, dz in rows]))
+        self.lat_nodes = np.array(sorted(self.lat_seasons), dtype=np.float64)
+
+        # Dust storm to climatology ratio at each latitude (latitude 0 from dust_storm)
+        self.lat_storms = {}
+        if latitude_storms:
+            if self.storm_log_ratio is not None:
+                self.lat_storms[0.0] = self.storm_log_ratio
+            for lat, clim_path, storm_path, dz in latitude_storms:
+                self.lat_storms[float(lat)] = _log(storm_path, float(dz)) - _log(clim_path, float(dz))
+        self.lat_storm_nodes = np.array(sorted(self.lat_storms), dtype=np.float64)
+
         self.sources = {
             'seasons': [[float(ls), path, float(to_areoid)] for ls, path, to_areoid in seasons],
             'local_times': [[float(lt), path, float(to_areoid)] for lt, path, to_areoid in local_times],
             'season_local_time_h': float(season_local_time),
             'dust_storm': None if dust_storm is None else list(dust_storm),
+            'latitude_seasons': [[float(la), float(ls), path, float(dz)] for la, ls, path, dz in latitude_seasons],
+            'latitude_storms': [[float(la), clim_path, storm_path, float(dz)]
+                for la, clim_path, storm_path, dz in latitude_storms],
             }
 
 
@@ -405,19 +442,40 @@ class MarsAtmosphereModel(object):
         return ht, rho
 
 
-    def logDensity(self, ls, local_time=None, dust_storm=False):
-        """ log10 density (kg/m^3) on the height grid, for the season (deg), local time (h, None for the local
-        time of the season profiles) and, optionally, the global dust storm scenario. """
+    def _latitudeInterp(self, latitude, nodes, value):
+        """ Linear interpolation in latitude of value(node), held at the first and last node beyond them. """
 
-        log_rho = periodicInterp(ls, self.season_ls, self.season_log, 360.0)
+        lat = float(np.clip(latitude, nodes[0], nodes[-1]))
+        k = int(np.clip(np.searchsorted(nodes, lat, side='right') - 1, 0, len(nodes) - 1))
+        if (k == len(nodes) - 1) or (nodes[k] == lat):
+            return value(nodes[k])
+        f = (lat - nodes[k])/(nodes[k + 1] - nodes[k])
+
+        return (1 - f)*value(nodes[k]) + f*value(nodes[k + 1])
+
+
+    def logDensity(self, ls, local_time=None, dust_storm=False, latitude=None):
+        """ log10 density (kg/m^3) on the height grid, for the season (deg), local time (h, None for the local
+        time of the season profiles), optionally the global dust storm scenario, and the latitude (deg; used only
+        with latitude_seasons, None for latitude 0). """
+
+        if (latitude is None) or (len(self.lat_nodes) == 0):
+            log_rho = periodicInterp(ls, self.season_ls, self.season_log, 360.0)
+        else:
+            log_rho = self._latitudeInterp(latitude, self.lat_nodes,
+                lambda lat: periodicInterp(ls, self.lat_seasons[lat][0], self.lat_seasons[lat][1], 360.0))
 
         if local_time is not None:
             log_rho = log_rho + periodicInterp(local_time, self.lt_h, self.lt_log_ratio, 24.0)
 
         if dust_storm:
-            if self.storm_log_ratio is None:
+            if (latitude is not None) and (len(self.lat_storm_nodes) > 0):
+                log_rho = log_rho + self._latitudeInterp(latitude, self.lat_storm_nodes,
+                    lambda lat: self.lat_storms[lat])
+            elif self.storm_log_ratio is None:
                 raise ValueError("No dust storm profiles given")
-            log_rho = log_rho + self.storm_log_ratio
+            else:
+                log_rho = log_rho + self.storm_log_ratio
 
         return log_rho
 
@@ -862,7 +920,7 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
         inputs['radiant_azimuth_deg'][i] = radiantAzimuth(enc['ls'][i], enc['u_rtn'][i], planet['obliquity_deg'],
             zenith_surface, azimuth[i])
 
-        log_rho[i] = atm_model.logDensity(enc['ls'][i], lt, dust_storm=dust_storm)
+        log_rho[i] = atm_model.logDensity(enc['ls'][i], lt, dust_storm=dust_storm, latitude=lat)
 
         h_init = heightForDensity(atm_model.ht, 10**log_rho[i], rho_start)
         if h_init >= atm_model.ht[-1] - 1:
@@ -880,9 +938,10 @@ def sampleInputs(study, atm_model, n, rng, dust_storm=False):
 
 
 def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, levels=None, weights=None,
-    trigger='dyn_pressure'):
+    trigger='dyn_pressure', run_first=None):
     """ Sample n runs and run them in parallel. The sampled conditions depend only on the seed (and dust_storm),
-    not on the trigger, so two triggers run with the same seed are compared run by run.
+    not on the trigger, so two triggers run with the same seed are compared run by run. With run_first, only the
+    first run_first of the n sampled runs are run (the same conditions as in the full Monte Carlo).
 
     Return:
         [dict] Per-run inputs and scalar outputs (arrays of length n), per-level outputs (arrays (n, n_levels)),
@@ -892,6 +951,12 @@ def runMonteCarlo(study, atm_model, n, seed, dust_storm=False, n_workers=None, l
 
     rng = np.random.default_rng(seed)
     inputs, log_rho, pool = sampleInputs(study, atm_model, n, rng, dust_storm=dust_storm)
+
+    # Keep the first runs only, with the conditions they have in the full sample
+    if run_first is not None:
+        n = min(n, int(run_first))
+        inputs = {key: val[:n] for key, val in inputs.items()}
+        log_rho = log_rho[:n]
 
     if levels is None:
         levels, weights = terrainLevels(study.terrain['hypsometry'])
@@ -1001,6 +1066,10 @@ def loadAtmosphereSources(mc_dir):
     if src['dust_storm'] is not None:
         src['dust_storm'] = [findMarsInput(src['dust_storm'][0]), findMarsInput(src['dust_storm'][1]),
             src['dust_storm'][2]]
+    src['latitude_seasons'] = [[la, ls, findMarsInput(path), dz]
+        for la, ls, path, dz in src.get('latitude_seasons', [])]
+    src['latitude_storms'] = [[la, findMarsInput(clim_path), findMarsInput(storm_path), dz]
+        for la, clim_path, storm_path, dz in src.get('latitude_storms', [])]
 
     return src
 
@@ -1721,8 +1790,14 @@ if __name__ == "__main__":
     arg_parser.add_argument('--season-local-time', type=float, default=0.0,
         help="Local time of the season profiles (h); 0 for the MCD web point values labelled diurnal mean.")
     arg_parser.add_argument('--dust-storm', help="'climatology path|dust storm path|to_areoid' at the same season.")
+    arg_parser.add_argument('--latitude-season', action='append', default=[],
+        help="'latitude|Ls|path|to_areoid': season profile at another latitude, at --season-local-time (repeat).")
+    arg_parser.add_argument('--latitude-storm', action='append', default=[],
+        help="'latitude|climatology path|dust storm path|to_areoid': dust storm at another latitude (repeat).")
     arg_parser.add_argument('--n', type=int, default=4000, help="Runs of the climatology Monte Carlo.")
     arg_parser.add_argument('--n-storm', type=int, default=1500, help="Runs of the dust storm Monte Carlo.")
+    arg_parser.add_argument('--run-first', type=int, default=None,
+        help="Run only the first runs of each sample (the same conditions as in the full Monte Carlo).")
     arg_parser.add_argument('--seed', type=int, default=20260925)
     arg_parser.add_argument('--trigger', default='dyn_pressure', choices=TRIGGERS,
         help="Quantity of the fragment they apply to that triggers the fragmentation events at their Earth values "
@@ -1772,20 +1847,26 @@ if __name__ == "__main__":
             clim_path, storm_path, dz = _parseSpec(args.dust_storm, 3)
             storm = (clim_path, storm_path, float(dz))
 
+        lat_seasons = [(float(la), float(ls), path, float(dz)) for la, ls, path, dz in
+            (_parseSpec(s, 4) for s in args.latitude_season)]
+        lat_storms = [(float(la), clim_path, storm_path, float(dz)) for la, clim_path, storm_path, dz in
+            (_parseSpec(s, 4) for s in args.latitude_storm)]
+
         atm_model = MarsAtmosphereModel(study.planet, seasons, local_times, levels[-1] - 500.0,
-            args.season_local_time, dust_storm=storm)
+            args.season_local_time, dust_storm=storm, latitude_seasons=lat_seasons, latitude_storms=lat_storms)
         print("Season profile vs the local-time profile at the same season and local time, above the mean "
             "surface: max {:.2f}%".format(100*atm_model.localTimeCheck(args.lt_season)))
 
         print("Climatology Monte Carlo, {:d} runs, trigger {:s}".format(args.n, args.trigger))
         data = runMonteCarlo(study, atm_model, args.n, args.seed, n_workers=args.workers, levels=levels,
-            weights=weights, trigger=args.trigger)
+            weights=weights, trigger=args.trigger, run_first=args.run_first)
         saveMonteCarlo(data, args.out, 'mc_climatology')
 
         if storm is not None and args.n_storm > 0:
             print("Dust storm Monte Carlo, {:d} runs, trigger {:s}".format(args.n_storm, args.trigger))
             data_s = runMonteCarlo(study, atm_model, args.n_storm, args.seed + 1, dust_storm=True,
-                n_workers=args.workers, levels=levels, weights=weights, trigger=args.trigger)
+                n_workers=args.workers, levels=levels, weights=weights, trigger=args.trigger,
+                run_first=args.run_first)
             saveMonteCarlo(data_s, args.out, 'mc_dust_storm')
 
         with open(os.path.join(args.out, 'atmosphere_sources.json'), 'w') as f:
