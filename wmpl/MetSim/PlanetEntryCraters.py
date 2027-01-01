@@ -17,6 +17,9 @@ Targets (keyword target of craterDiameter):
       1-20 m, Y is 3.8-8.1 and 0.35-0.73 MPa). Pi-group parameters fitted to Martian bedrock have not been
       published; the hydrocode models of small Martian impacts take an intact cohesion of 10 MPa for
       non-porous basalt, and 0.2 MPa for fractured basalt (Rajsic et al. 2021), which the two sets bracket.
+      The diameter is that of the central pit. IMPACTS treats craters in brittle rock as spall craters, 2.2-3
+      times wider than the pit, below an excavation diameter of 10 cm (0.1 Y0/(rho g 10 cm))^(2/3), on Mars
+      11.8 m for the hard rock and 2.8 m for the soft rock. The spall zone is not modelled here.
     - 'layered': a layer of regolith of thickness t over bedrock. While the transient crater of the regolith
       alone is not deeper than t (depth D_t/(2 sqrt(2)), Melosh 1989; a rim diameter below 3.7 t, close to the
       3.8-4.2 t under which Quaide and Oberbeck 1968 found normal craters in loose sand over a cohesive
@@ -112,7 +115,7 @@ MARS_ROCK = {
 # Bedrock of the 'rock' and 'layered' targets
 NOMINAL_ROCK = 'hard_rock'
 
-# Iterations of the strength that depends on the crater size (each divides the error by about 8)
+# Iterations of the strength that depends on the crater size (each divides the error by about 15)
 STRENGTH_ITERATIONS = 20
 
 # Regolith of the layered targets named by targetKeywords (the soil of the crater clusters)
