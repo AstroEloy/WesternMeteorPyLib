@@ -22,7 +22,10 @@ Sampled quantities:
       diurnal variation at Ls 160 is applied on top: the ratio of the profile at the local time to the profile at
       the local time of the season profiles. The point values of the MCD web interface labelled "diurnal mean"
       are the values at the requested local time (0 h by default; the diurnal averaging only applies to its 2D
-      maps), so the season profiles are local time 0 profiles. The latitude of the impact point is recorded, but the profile is always the equatorial one.
+      maps), so the season profiles are local time 0 profiles. The profile is the equatorial one unless profiles
+      at other latitudes are given (--latitude-season, --latitude-storm): the log density is then interpolated
+      linearly in the latitude of the impact point, held beyond the last latitude given, with the equatorial
+      diurnal variation at every latitude.
       Optionally, the global dust storm scenario (the ratio of the dust storm to the climatology profile at the
       same season) is applied to every run, with the encounters restricted to the dust storm season, Ls 180-360.
     - Ground elevation: every run records the arrival state at ground elevations every 250 m over the whole range
