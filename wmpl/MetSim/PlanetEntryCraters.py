@@ -13,8 +13,8 @@ Targets (keyword target of craterDiameter):
     - 'rock': a homogeneous bedrock of MARS_ROCK, the 'hard rock' (nominal) and the 'soft dry rock / hard
       soil' of the IMPACTS program of Holsapple (2022, Tables 1 and 2): K1 0.06 and 0.04, K2 1, mu 0.55, nu
       0.33, density 3000 and 2300 kg/m^3, Kr 1.1, and a strength that falls with the size of the crater, Y =
-      Y0 (10 cm/D)^(1/4), D the diameter at the ground level 2 Kr V^(1/3) (Y0 14.4 and 1.3 MPa; for craters of
-      1-20 m, Y is 3.7-8 and 0.3-0.7 MPa). Pi-group parameters fitted to Martian bedrock have not been
+      Y0 (10 cm/D)^(1/4), D the diameter at the ground level 2 Kr V^(1/3) (Y0 14.4 and 1.3 MPa; for D of
+      1-20 m, Y is 3.8-8.1 and 0.35-0.73 MPa). Pi-group parameters fitted to Martian bedrock have not been
       published; the hydrocode models of small Martian impacts take an intact cohesion of 10 MPa for
       non-porous basalt, and 0.2 MPa for fractured basalt (Rajsic et al. 2021), which the two sets bracket.
     - 'layered': a layer of regolith of thickness t over bedrock. While the transient crater of the regolith
@@ -100,9 +100,8 @@ MARS_REGOLITH = {
         'rim_factor': 1.3},
     }
 
-# Parameters of the Martian bedrock (Holsapple 2022, see the module description), with the keys of
-#   MARS_REGOLITH: Y is the strength of a crater of diameter Y_size (m) at the ground level, and scales with
-#   the diameter D as (Y_size/D)^Y_exp
+# Parameters of the Martian bedrock (Holsapple 2022, see the module description) with the keys of
+#   MARS_REGOLITH, and a strength Y of a crater of diameter Y_size (m) that scales as (Y_size/D)^Y_exp
 MARS_ROCK = {
     'hard_rock': {'K1': 0.06, 'K2': 1.0, 'mu': 0.55, 'nu': 0.33, 'Y': 14.4e6, 'Y_size': 0.1, 'Y_exp': 0.25,
         'rho_target': 3000.0, 'Kr': 1.1, 'rim_factor': 1.3},
@@ -148,20 +147,26 @@ def homogeneousDiameter(mass, speed, angle_deg, rho_impactor, g, p):
 
     with np.errstate(all='ignore'):
 
+        # Vertical impact speed and impactor radius
         u = speed*np.sin(np.radians(angle_deg))
         radius = (3*mass/(4*math.pi*rho_impactor))**(1/3)
 
+        # Gravity term of the pi-group scaling
         mu, nu, rho_t = p['mu'], p['nu'], p['rho_target']
         ratio = rho_t/rho_impactor
         pi2 = g*radius/u**2
         gravity_term = pi2*ratio**((6*nu - 2 - mu)/(3*mu))
 
         def _volume(strength):
+            """ Crater volume for the given target strength (Pa). """
+
             pi3 = strength/(rho_t*u**2)
             strength_term = (p['K2']*pi3*ratio**((6*nu - 2)/(3*mu)))**((2 + mu)/2)
             pi_v = p['K1']*(gravity_term + strength_term)**(-3*mu/(2 + mu))
+
             return pi_v*mass/rho_t
 
+        # Crater volume with the strength of the target parameters
         volume = _volume(p['Y'])
 
         # The strength of the size of the crater at the ground level (Holsapple 2022), by iteration
@@ -170,6 +175,7 @@ def homogeneousDiameter(mass, speed, angle_deg, rho_impactor, g, p):
                 size = 2*p['Kr']*volume**(1/3)
                 volume = _volume(p['Y']*(p['Y_size']/size)**p['Y_exp'])
 
+        # Rim diameter
         diameter = 2*p['rim_factor']*p['Kr']*volume**(1/3)
 
     return diameter
@@ -202,6 +208,7 @@ def layeredDiameter(d_regolith, d_rock, thickness, rim_factor, wall_angle=LAYER_
     # Depth of the transient crater in the regolith alone
     depth = d_regolith/rim_factor/(2*math.sqrt(2.0))
 
+    # Crater in the bedrock widened by the walls of the regolith above it
     funnel = np.asarray(d_rock, dtype=np.float64) + 2*thickness/np.tan(np.radians(wall_angle))
 
     return np.where(depth <= thickness, d_regolith, np.minimum(d_regolith, funnel))
@@ -234,11 +241,13 @@ def craterDiameter(mass, speed, angle_deg, rho_impactor, g=3.728, params='willia
 
     """
 
+    # Check the target
     if target not in TARGETS:
         raise ValueError("Unknown target: {:s}".format(str(target)))
     if (target == 'layered') and (regolith_thickness is None):
         raise ValueError("The layered target needs the thickness of the regolith")
 
+    # Parameters of the regolith and of the bedrock
     p = MARS_REGOLITH[params] if isinstance(params, str) else params
     p_rock = MARS_ROCK[rock_params] if isinstance(rock_params, str) else rock_params
 
@@ -247,6 +256,7 @@ def craterDiameter(mass, speed, angle_deg, rho_impactor, g=3.728, params='willia
     angle_deg = np.asarray(angle_deg, dtype=np.float64)
     rho_imp = np.asarray(rho_impactor, dtype=np.float64)
 
+    # Rim diameter in the chosen target
     if target == 'regolith':
         diameter = homogeneousDiameter(mass, speed, angle_deg, rho_imp, g, p)
     elif target == 'rock':
@@ -257,6 +267,7 @@ def craterDiameter(mass, speed, angle_deg, rho_impactor, g=3.728, params='willia
                 homogeneousDiameter(mass, speed, angle_deg, rho_imp, g, p_rock), regolith_thickness,
                 p['rim_factor'], wall_angle=wall_angle)
 
+    # No crater below the minimum speed, or for a non-positive mass or vertical speed
     u = speed*np.sin(np.radians(angle_deg))
     diameter = np.where((speed >= min_speed) & (mass > 0) & (u > 0), diameter, np.nan)
 
@@ -276,12 +287,15 @@ def targetKeywords(name):
 
     """
 
+    # A homogeneous regolith or bedrock
     if name in MARS_REGOLITH:
         return {'params': name}
     if name in MARS_ROCK:
         return {'target': 'rock', 'rock_params': name}
     if name == 'rock':
         return {'target': 'rock'}
+
+    # A layer of regolith of the thickness given in the name
     if name.startswith('layered') and name.endswith('m'):
         try:
             thickness = float(name[len('layered'):-1])
@@ -302,5 +316,5 @@ def targetLabel(name):
     if kw['target'] == 'rock':
         return "bedrock {:s}".format(kw.get('rock_params', NOMINAL_ROCK))
 
-    return "{:g} m of regolith {:s} over bedrock {:s}".format(kw['regolith_thickness'], kw['params'],
-    NOMINAL_ROCK)
+    return "{:g} m of regolith {:s} over bedrock {:s}".format(kw['regolith_thickness'], kw['params'], \
+        NOMINAL_ROCK)
