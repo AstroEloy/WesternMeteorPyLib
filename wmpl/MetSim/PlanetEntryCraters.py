@@ -17,9 +17,11 @@ Targets (keyword target of craterDiameter):
       1-20 m, Y is 3.8-8.1 and 0.35-0.73 MPa). Pi-group parameters fitted to Martian bedrock have not been
       published; the hydrocode models of small Martian impacts take an intact cohesion of 10 MPa for
       non-porous basalt, and 0.2 MPa for fractured basalt (Rajsic et al. 2021), which the two sets bracket.
-      The diameter is that of the central pit. IMPACTS treats craters in brittle rock as spall craters, 2.2-3
-      times wider than the pit, below an excavation diameter of 10 cm (0.1 Y0/(rho g 10 cm))^(2/3), on Mars
-      11.8 m for the hard rock and 2.8 m for the soft rock. The spall zone is not modelled here.
+      IMPACTS treats craters in brittle rock as spall craters below an excavation diameter (2 Kr V^(1/3)) of
+      10 cm (0.1 Y0/(rho g 10 cm))^(2/3), on Mars 11.8 m for the hard rock and 2.8 m for the soft rock. The
+      diameter of a spall crater is min(3, 3 - 0.8 d/d_lim) times the excavation diameter d (2.2-3 times, against
+      1.3 times for the rim of a simple crater), around a central pit of the simple crater. The keys of MARS_ROCK
+      ending in '_spall' give the spall crater, the others the pit.
     - 'layered': a layer of regolith of thickness t over bedrock. While the transient crater of the regolith
       alone is not deeper than t (depth D_t/(2 sqrt(2)), Melosh 1989; a rim diameter below 3.7 t, close to the
       3.8-4.2 t under which Quaide and Oberbeck 1968 found normal craters in loose sand over a cohesive
@@ -112,6 +114,17 @@ MARS_ROCK = {
         'rho_target': 2300.0, 'Kr': 1.1, 'rim_factor': 1.3},
     }
 
+# The same bedrocks with the spall craters of IMPACTS (see the module description)
+MARS_ROCK['hard_rock_spall'] = dict(MARS_ROCK['hard_rock'], spall=True)
+MARS_ROCK['soft_rock_spall'] = dict(MARS_ROCK['soft_rock'], spall=True)
+
+# Spall craters (IMPACTS v4.02): exponent of the size dependence of the tensile strength (the limit diameter
+#   scales as (0.1 Y0/(rho g d0))^(n/(n + 1))), and the largest and the smallest ratio of the spall diameter to
+#   the excavation diameter
+SPALL_SIZE_EXP = 2.0
+SPALL_RATIO_MAX = 3.0
+SPALL_RATIO_SLOPE = 0.8
+
 # Bedrock of the 'rock' and 'layered' targets
 NOMINAL_ROCK = 'hard_rock'
 
@@ -140,11 +153,12 @@ def homogeneousDiameter(mass, speed, angle_deg, rho_impactor, g, p):
         angle_deg: [ndarray] Impact angle from the horizontal (deg).
         rho_impactor: [ndarray] Impactor density (kg/m^3).
         g: [float] Surface gravity (m/s^2).
-        p: [dict] Target parameters, with the keys of MARS_REGOLITH, and Y_size and Y_exp for a strength that
-            depends on the crater size (MARS_ROCK).
+        p: [dict] Target parameters, with the keys of MARS_REGOLITH, Y_size and Y_exp for a strength that
+            depends on the crater size, and spall for the spall craters of brittle rock (MARS_ROCK).
 
     Return:
-        [ndarray] Rim diameter (m), not a number or infinite where the speed or the mass is not positive.
+        [ndarray] Rim diameter (m), or the diameter of the spall crater, not a number or infinite where the speed
+            or the mass is not positive.
 
     """
 
@@ -180,6 +194,14 @@ def homogeneousDiameter(mass, speed, angle_deg, rho_impactor, g, p):
 
         # Rim diameter
         diameter = 2*p['rim_factor']*p['Kr']*volume**(1/3)
+
+        # Spall crater in brittle rock, below the limit excavation diameter
+        if p.get('spall', False):
+            excavation = 2*p['Kr']*volume**(1/3)
+            d0 = p['Y_size']
+            d_lim = d0*(0.1*p['Y']/(rho_t*g*d0))**(SPALL_SIZE_EXP/(SPALL_SIZE_EXP + 1))
+            spall_ratio = np.minimum(SPALL_RATIO_MAX, SPALL_RATIO_MAX - SPALL_RATIO_SLOPE*excavation/d_lim)
+            diameter = np.where(excavation < d_lim, spall_ratio*excavation, diameter)
 
     return diameter
 

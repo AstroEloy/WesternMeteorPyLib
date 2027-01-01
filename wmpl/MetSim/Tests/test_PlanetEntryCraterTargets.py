@@ -155,6 +155,35 @@ def testNoCraterBelowTheMinimumSpeedOnEveryTarget():
 
 
 
+def testSpallCraters():
+    """ The spall bedrocks follow IMPACTS v4.02: below the limit excavation diameter, 10 cm (0.1 Y0/(rho g
+    10 cm))^(2/3) (11.8 m for the hard rock on Mars), the crater is min(3, 3 - 0.8 d/d_lim) times the
+    excavation diameter d of the pit, and above it the crater is the rim of the pit. """
+
+    g = 3.728
+    mass, speed, angle, rho = _impactGrid()
+    for name in ('hard_rock', 'soft_rock'):
+
+        p = MARS_ROCK[name]
+        d_lim = 0.1*(0.1*p['Y']/(p['rho_target']*g*0.1))**(2/3.0)
+        pit = craterDiameter(mass, speed, angle, rho, target='rock', rock_params=name)
+        spall = craterDiameter(mass, speed, angle, rho, target='rock', rock_params=name + '_spall')
+        excavation = pit/p['rim_factor']
+
+        ok = np.isfinite(pit)
+        small = ok & (excavation < d_lim)
+        large = ok & (excavation >= d_lim)
+        expected = np.minimum(3.0, 3.0 - 0.8*excavation[small]/d_lim)*excavation[small]
+
+        assert np.allclose(spall[small], expected, rtol=1e-12)
+        assert np.all(spall[large] == pit[large])
+        assert np.all(spall[small] > pit[small])
+        assert np.any(small) and np.any(large)
+
+    assert abs(0.1*(0.1*MARS_ROCK['hard_rock']['Y']/(3000.0*g*0.1))**(2/3.0) - 11.84) < 0.01
+
+
+
 if __name__ == "__main__":
 
     testDefaultTargetReproducesStoredCraters()
@@ -164,5 +193,6 @@ if __name__ == "__main__":
     testRockStrengthDependsOnTheCraterSize()
     testTargetNames()
     testNoCraterBelowTheMinimumSpeedOnEveryTarget()
+    testSpallCraters()
 
     print("All PlanetEntryCraters target tests passed.")
